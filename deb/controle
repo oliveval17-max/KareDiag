@@ -19,4 +19,5 @@ Description: KareDiag - Maintenance et diagnostic systeme pour Linux
  peripheriques, audit global et comparaison, paquets APT/DPKG, journal
  systeme en direct, signes d'alerte (faux positifs Live ISO filtres),
  decompte des operations, surveillance temps reel des capteurs, du
- CPU et du GPU NVIDIA.
+ CPU et du GPU NVIDIA, sauvetage de documents par formats avec montage
+ lecture seule du disque source.

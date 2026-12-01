@@ -1,6 +1,6 @@
 # 🩺 KareDiag
 
-**KareDiag V-8.4.1** — Logiciel de maintenance, de diagnostic et de sauvetage de disques pour Linux, en un seul fichier Python (`karediag.py`), interface 100 % française à thème sombre.
+**KareDiag V-8.5.0** — Logiciel de maintenance, de diagnostic et de sauvetage de disques pour Linux, en un seul fichier Python (`karediag.py`), interface 100 % française à thème sombre.
 
 *Conception : oliveval17-max avec Mistral Vibe Code — optimisé pour Kaisen Linux 🇫🇷*
 
@@ -14,7 +14,7 @@ Certaines zones sont **destructrices par nature** : le clonage (Zone 4) **écras
 
 ---
 
-## 🧰 Les 16 zones
+## 🧰 Les 17 zones
 
 | Zone | Nom | Privèges | Description |
 |------|-----|----------|-------------|
@@ -34,8 +34,9 @@ Certaines zones sont **destructrices par nature** : le clonage (Zone 4) **écras
 | 14 | Décompte de temps des opérations | 🔒 | Suivi du temps restant de l'opération en cours |
 | 15 | Surveillance capteurs et CPU | non | **Temps réel** : fréquences des cœurs, charge, températures, ventilateurs, tensions (annuaire par puce + `/etc/sensors3.conf`), puissances et **GPU NVIDIA** (nvidia-smi). Fenêtre dédiée + export CSV |
 | 16 | Signature | non | Crédits et version (aucune fonction active) |
+| 17 | Sauvetage de documents | à la demande (montage) | Recherche par formats cochés (.jpg, .png, .svg, .xcf, .pdf, .doc, .odt, .flac, .mp4…) et copie vers un disque annexe ; **montage lecture seule** du disque fatigué recommandé, dossiers système exclus, fichiers illisibles sautés et tracés, rapport de sauvetage écrit sur la destination |
 
-Les zones 🔒 (2, 5, 6, 7 et 14) se débloquent après authentification Zone 1 ; pour les zones « à la demande » (3, 4, 9, 11 ainsi que certaines actions avancées), KareDiag invoque PolicyKit au moment de la commande sensible. Aucune authentification pour les zones « non ».
+Les zones 🔒 (2, 5, 6, 7 et 14) se débloquent après authentification Zone 1 ; pour les zones « à la demande » (3, 4, 9, 11, 17 ainsi que certaines actions avancées), KareDiag invoque PolicyKit au moment de la commande sensible. Aucune authentification pour les zones « non ».
 
 ---
 
@@ -64,7 +65,7 @@ Construisez puis installez le paquet (voir [deb/README.md](deb/README.md)) :
 
 ```bash
 ./deb/construire_deb.sh
-sudo apt install ./karediag_8.4.1_all.deb
+sudo apt install ./karediag_8.5.0_all.deb
 ```
 
 Le paquet installe tout au niveau système (`/usr/bin/karediag`, icône et lanceur partagés).
@@ -129,11 +130,12 @@ Rechargez KareDiag : la Zone 15 remonte températures, ventilateurs et tensions.
 
 ### Feuille de route
 
-- [ ] Montage **en lecture seule** d'une image disque (explorer/extraire sans re-cloner) — en suspens
-- [ ] Distribuer le `.deb` via les pages GitHub Releases
+- [x] **Montage en lecture seule** d'un disque/partition fatigué — réalisé dans la **Zone 17** (sauvetage de documents)
+- [x] Distribuer le `.deb` via les pages GitHub Releases — https://github.com/oliveval17-max/KareDiag/releases
+- [ ] Montage **en lecture seule d'une image disque** (explorer/extraire une image .img sans re-cloner) — en suspens
 
 ---
 
 ## ✒️ Crédits
 
-KareDiag — **oliveval17-max avec Mistral Vibe Code** : KareDiag V-8.4.1 optimisé pour Kaisen Linux 🇫🇷
+KareDiag — **oliveval17-max avec Mistral Vibe Code** : KareDiag V-8.5.0 optimisé pour Kaisen Linux 🇫🇷
