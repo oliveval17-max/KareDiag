@@ -22,7 +22,7 @@ from PyQt5.QtGui import (QColor, QBrush, QIcon, QPixmap, QPainter, QPen,
                          QFont, QPainterPath)
 
 NOM_APPLICATION = "KareDiag"
-VERSION_APPLICATION = "8.6.0"
+VERSION_APPLICATION = "8.6.1"
 
 
 # ============================================================
@@ -2119,12 +2119,12 @@ def lister_blocs():
                 modele = (noeud.get("model") or "Modèle inconnu").strip()
                 serial = (noeud.get("serial") or "S/N inconnu").strip()
                 affichage = f"{nom} — {modele} ({type_disque}) [S/N: {serial}] — {taille_str}"
-                entrees.append({"nom": nom, "type": "disk", "taille": taille, "parent": None, "affichage": affichage})
+                entrees.append({"nom": nom, "type": "disk", "taille": taille, "parent": None, "affichage": affichage, "fstype": noeud.get("fstype")})
             elif typ == "part":
                 point = noeud.get("mountpoint")
                 suffixe = f" (montée : {point})" if point else ""
                 affichage = f"{nom} — partition de {parent}{suffixe} — {taille_str}"
-                entrees.append({"nom": nom, "type": "part", "taille": taille, "parent": parent, "affichage": affichage})
+                entrees.append({"nom": nom, "type": "part", "taille": taille, "parent": parent, "affichage": affichage, "fstype": noeud.get("fstype")})
             for enfant in noeud.get("children", []) or []:
                 ajouter(enfant, nom if typ == "disk" else parent)
 
@@ -2353,6 +2353,24 @@ def planifier_copies(resultats, racine, destination, garder_arbo):
         occupes.add(cible.lower())
         copies.append((chemin, cible, taille))
     return copies, introuvables
+
+
+def cibles_montables(blocs):
+    """Filtre pour la Zone 17 : les cibles montables uniquement.
+
+    On garde les partitions (le système de fichiers y vit) et les disques
+    entiers portant DIRECTEMENT un système de fichiers (clés USB sans
+    table de partitions). Un disque à table de partitions classique
+    (ex. /dev/sda) n'est PAS montable → exclu pour éviter l'erreur
+    « superbloc erroné ».
+    """
+    cibles = []
+    for b in blocs:
+        if b.get("type") == "part":
+            cibles.append(b)
+        elif b.get("type") == "disk" and b.get("fstype"):
+            cibles.append(b)
+    return cibles
 
 
 def point_montage_de(chemin_bloc):
@@ -4771,15 +4789,21 @@ class KSauvetageWindow(QDialog):
     def charger_cibles(self):
         avant = self.combo_source.currentData()
         self.combo_source.clear()
-        for b in lister_blocs():
-            if b["type"] in ("disk", "part"):
-                self.combo_source.addItem(b["affichage"], b["nom"])
-        if avant:
-            idx = self.combo_source.findData(avant)
-            if idx >= 0:
-                self.combo_source.setCurrentIndex(idx)
-        elif self.disque_courant:
-            idx = self.combo_source.findData(self.disque_courant)
+        self.blocs = cibles_montables(lister_blocs())
+        for b in self.blocs:
+            self.combo_source.addItem(b["affichage"], b["nom"])
+        preselection = avant
+        if not preselection and self.disque_courant:
+            # Si la cible courante est un disque entier, préférez sa première partition
+            for b in self.blocs:
+                if b["nom"] == self.disque_courant:
+                    preselection = b["nom"]
+                    break
+                if b["type"] == "part" and b.get("parent") == self.disque_courant:
+                    preselection = b["nom"]
+                    break
+        if preselection:
+            idx = self.combo_source.findData(preselection)
             if idx >= 0:
                 self.combo_source.setCurrentIndex(idx)
 
@@ -4841,8 +4865,11 @@ class KSauvetageWindow(QDialog):
             QMessageBox.critical(
                 self, "Montage impossible",
                 (r_mount.stderr.strip() or "mount a échoué.")
-                + "\n\nPistes : la partition est peut-être corrompue (Zone 5 : réparation fsck) "
-                "ou son système de fichiers non supporté.")
+                + "\n\nPistes :\n"
+                "• Si vous avez choisi un DISQUE ENTIER (ex. /dev/sda), choisissez plutôt "
+                "une PARTITION (ex. /dev/sda1) — le système de fichiers vit sur la partition.\n"
+                "• La partition est peut-être corrompue (Zone 5 : réparation fsck).\n"
+                "• Ou son système de fichiers n'est pas supporté.")
             return
         self.point_montage_karediag = POINT_MONTAGE_SAUVETAGE
         self.lbl_montage.setText(f"✅ {POINT_MONTAGE_SAUVETAGE} (lecture seule)")
