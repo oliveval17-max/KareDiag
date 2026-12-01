@@ -15,14 +15,14 @@ from PyQt5.QtWidgets import (
     QGroupBox, QLabel, QLineEdit, QPushButton, QComboBox, QMessageBox,
     QTextEdit, QDialog, QFileDialog, QStackedWidget, QSizePolicy,
     QProgressBar, QTableWidget, QTableWidgetItem, QHeaderView,
-    QAbstractItemView, QScrollArea, QFrame, QCheckBox
+    QAbstractItemView, QScrollArea, QFrame, QCheckBox, QTextBrowser
 )
 from PyQt5.QtCore import Qt, QTimer, QProcess, QPoint
 from PyQt5.QtGui import (QColor, QBrush, QIcon, QPixmap, QPainter, QPen,
                          QFont, QPainterPath)
 
 NOM_APPLICATION = "KareDiag"
-VERSION_APPLICATION = "8.4.1"
+VERSION_APPLICATION = "8.6.0"
 
 
 # ============================================================
@@ -2207,6 +2207,229 @@ def demonter_destination(chemin, log_fn=None):
 
 
 # ============================================================
+# KareDiag - Zone 17 : Sauvetage de documents (helpers purs)
+# Recherche par formats et copie vers un disque annexe pour
+# récupérer les données d'un disque fatigué avant sa mort.
+# ============================================================
+
+FAMILLES_FORMATS = [
+    ("Images", [".jpg", ".jpeg", ".png", ".gif", ".bmp", ".webp",
+                ".tiff", ".tif", ".svg", ".svgz", ".xcf"]),
+    ("Documents", [".pdf", ".doc", ".docx", ".odt", ".xls", ".xlsx",
+                   ".ods", ".ppt", ".pptx", ".odp", ".txt", ".rtf", ".csv"]),
+    ("Audio", [".mp3", ".wav", ".flac", ".m4a", ".ogg", ".opus",
+               ".aif", ".aiff", ".dsf", ".dff", ".ape", ".wv", ".wma"]),
+    ("Vidéo", [".mp4", ".avi", ".mkv", ".mov", ".wmv", ".mpg", ".mpeg", ".mts"]),
+    ("Archives", [".zip", ".rar", ".7z", ".tar", ".gz", ".bz2", ".xz"]),
+    ("E-mails et bases", [".pst", ".eml", ".dbx", ".mbox"]),
+]
+
+# Dossiers système exclus de la recherche (insensible à la casse).
+DOSSIERS_SYSTEME_EXCLUS = {
+    "windows", "program files", "program files (x86)", "programdata",
+    "$recycle.bin", "system volume information", "appdata",
+    "proc", "sys", "dev", "run", "var", "usr", "bin", "sbin",
+    "lib", "lib32", "lib64", "libx32", "boot", "etc", "opt",
+    "snap", "flatpak", "tmp", ".snapshots",
+}
+
+POINT_MONTAGE_SAUVETAGE = "/mnt/karediag_sauvetage"
+
+
+def normaliser_extensions(texte):
+    """Transforme un texte libre ("jpg, PNG; heic") en ensemble {".jpg", ".png", ".heic"}."""
+    extensions = set()
+    for morceau in texte.replace(",", " ").replace(";", " ").split():
+        morceau = morceau.strip().lower().lstrip(".")
+        if not morceau:
+            continue
+        if all(c.isalnum() or c in "_-" for c in morceau):
+            extensions.add("." + morceau)
+    return extensions
+
+
+def extensions_familles_actives(cases, perso=""):
+    """cases : {nom_de_famille: bool} + extensions personnalisées → ensemble."""
+    ens = set()
+    for nom, exts in FAMILLES_FORMATS:
+        if cases.get(nom):
+            ens.update(e.lower() for e in exts)
+    ens.update(normaliser_extensions(perso))
+    return ens
+
+
+def est_dossier_systeme(chemin, racine):
+    """True si un composant du chemin (relatif à racine) est un dossier système."""
+    try:
+        relatif = os.path.relpath(chemin, racine)
+    except ValueError:
+        return False
+    for composant in relatif.split(os.sep):
+        if composant.lower() in DOSSIERS_SYSTEME_EXCLUS:
+            return True
+    return False
+
+
+def nom_destination_unique(chemin):
+    """Ajoute _1, _2... avant l'extension si le fichier existe déjà."""
+    if not os.path.exists(chemin):
+        return chemin
+    base, ext = os.path.splitext(chemin)
+    indice = 1
+    while os.path.exists(f"{base}_{indice}{ext}"):
+        indice += 1
+    return f"{base}_{indice}{ext}"
+
+
+def taille_humaine(nb_octets):
+    """Taille lisible : 512110 -> '512.1 Mo', 2147483648 -> '2.0 Go'."""
+    if nb_octets is None:
+        return "?"
+    nb = float(nb_octets)
+    if nb < 1024:
+        return f"{int(nb)} o"
+    for unite in ("Ko", "Mo", "Go", "To"):
+        nb /= 1024.0
+        if nb < 1024 or unite == "To":
+            return f"{nb:.1f} {unite}"
+
+
+def construire_args_recherche(racine, extensions, exclure_systeme=True):
+    """Construit la liste d'arguments de find (fonction pure, testable).
+
+    Prune les dossiers système puis imprime les fichiers dont le nom
+    correspond à l'une des extensions (insensible à la casse).
+    """
+    if not racine or not extensions:
+        return None
+    args = ["find", racine]
+    if exclure_systeme:
+        args += ["(", "-type", "d", "("]
+        for i, nom in enumerate(sorted(DOSSIERS_SYSTEME_EXCLUS)):
+            if i:
+                args += ["-o"]
+            args += ["-iname", nom]
+        args += [")", "-prune", ")", "-o"]
+    args += ["-type", "f", "("]
+    for i, ext in enumerate(sorted(extensions)):
+        if i:
+            args += ["-o"]
+        args += ["-iname", "*" + ext]
+    args += [")", "-print"]
+    return args
+
+
+def planifier_copies(resultats, racine, destination, garder_arbo):
+    """Calcule la liste des copies [(source, cible)] avec dédoublonnage à plat.
+
+    resultats : liste de chemins ; renvoie [(source, cible, taille)] et la
+    liste des fichiers introuvables depuis la recherche.
+    """
+    copies = []
+    introuvables = []
+    occupes = set()
+    for chemin in resultats:
+        taille = None
+        try:
+            taille = os.stat(chemin).st_size
+        except OSError:
+            introuvables.append(chemin)
+            continue
+        if garder_arbo:
+            try:
+                relatif = os.path.relpath(chemin, racine)
+            except ValueError:
+                relatif = os.path.basename(chemin)
+            cible = os.path.join(destination, relatif)
+        else:
+            cible = os.path.join(destination, os.path.basename(chemin))
+        # Dédoublonnage simulé : la copie réelle utilisera nom_destination_unique
+        if not garder_arbo:
+            base, ext = os.path.splitext(cible)
+            indice = 1
+            while cible.lower() in occupes:
+                cible = f"{base}_{indice}{ext}"
+                indice += 1
+        occupes.add(cible.lower())
+        copies.append((chemin, cible, taille))
+    return copies, introuvables
+
+
+def point_montage_de(chemin_bloc):
+    """Renvoie le point de montage d'un périphérique bloc (ou None)."""
+    try:
+        res = subprocess.run(
+            ["lsblk", "-rno", "MOUNTPOINT", chemin_bloc],
+            capture_output=True, text=True, timeout=15
+        )
+        for ligne in res.stdout.splitlines():
+            point = ligne.strip()
+            if point and point != "[SWAP]":
+                return point
+    except Exception:
+        pass
+    return None
+
+
+# ============================================================
+# KareDiag - Guide de récupération de données (Zone 18)
+# Contenu HTML statique (fonction pure, testable sans Qt).
+# ============================================================
+
+def html_guide_recuperation():
+    """Contenu du guide : vrai/faux du formatage, réflexes, protocole."""
+    return """
+<div style='color:#abb2bf; font-size:12px;'>
+<p style='color:#00bcd4; font-size:14px; font-weight:bold;'>🧭 Guide : récupérer des données — ce qu'il faut savoir AVANT d'agir</p>
+
+<p style='color:#e5c07b; font-size:13px; font-weight:bold;'>⚠️ Règle n°1 : NE RIEN ÉCRIRE sur le disque en détresse</p>
+<ul>
+<li>Pas d'installation de logiciel, pas de téléchargement, pas de photo, rien.</li>
+<li>Chaque octet écrit peut écraser définitivement un fichier encore récupérable.</li>
+<li>Ne re-formatez JAMAIS « pour réparer » : un formatage rapide de plus ne détruit pas les données, mais un formatage complet les efface pour de bon.</li>
+<li>Idéal : éteindre la machine et travailler depuis une session de secours (votre clé KareDiag !).</li>
+</ul>
+
+<p style='color:#e5c07b; font-size:13px; font-weight:bold;'>📖 Le vrai/faux du formatage</p>
+<table width='100%' cellpadding='4' cellspacing='0' border='1' style='border-color:#3e4451;'>
+<tr style='color:#00bcd4;'><td><b>Situation</b></td><td><b>Ce qui s'est réellement passé</b></td><td><b>Récupérable ?</b></td></tr>
+<tr><td>Formatage <b>rapide</b> (défaut Windows)</td><td>Seule la table des fichiers (l'index !) est effacée. Les données sont toujours sur le disque, comme un livre dont on aurait arraché le sommaire.</td><td style='color:#98c379;'><b>OUI, de bons espoirs</b></td></tr>
+<tr><td>Formatage <b>complet</b> (Windows récent)</td><td>Windows a écrit des zéros sur tout le disque.</td><td style='color:#d16969;'>Très difficile, réservé aux laboratoires</td></tr>
+<tr><td>HDD effacé <b>puis réutilisé</b></td><td>Les nouvelles données ont écrasé des secteurs.</td><td style='color:#e5c07b;'>Partiel : ce qui n'a pas été réécrit</td></tr>
+<tr><td><b>SSD</b> effacé</td><td>Le TRIM purge les blocs libres en arrière-plan, sous quelques jours.</td><td style='color:#d16969;'>Quasiment impossible après coup</td></tr>
+</table>
+
+<p style='color:#e5c07b; font-size:13px; font-weight:bold;'>🛠️ Le protocole recommandé (dans l'ordre)</p>
+<ol>
+<li><b>Arrêter d'utiliser le disque</b> (règle n°1).</li>
+<li><b>Zone 5 — Lecture SMART</b> : le diagnostic de santé (secteurs réalloués, erreurs). C'est lui qui décide de la suite.</li>
+<li><b>Disque qui rame, cliquette ou affiche des secteurs défectueux ? → Zone 4 : cloner en image .img</b> (ddrescue). Ensuite on travaille EXCLUSIVEMENT sur l'image : l'original ne reçoit plus un seul accès. C'est la règle d'or des professionnels.</li>
+<li><b>Zone 3 — TestDisk</b> : tente de reconstruire la table effacée → le disque (ou l'image) retrouve ses fichiers comme avant. Le jackpot.</li>
+<li><b>Zone 3 — PhotoRec</b> : si la table est perdue, il scanne les secteurs bruts à la recherche de signatures (JPEG, PDF, MP3…) et reforge les fichiers un par un. Noms perdus (f123456.jpg) mais contenu sauvé.</li>
+<li><b>Zone 17 — Sauvetage de documents</b> : sur le disque monté en lecture seule (ou sur l'image), copie filtrée par formats vers un disque annexe sain, avec rapport.</li>
+<li><b>Restituer</b> : vérifiez les fichiers importants, remettez-les au propriétaire AVEC le rapport (fichiers sauvés / fichiers perdus).</li>
+</ol>
+
+<p style='color:#e5c07b; font-size:13px; font-weight:bold;'>🏥 Quand appeler un professionnel ?</p>
+<ul>
+<li>Le disque <b>cliquette</b>, gratte ou fait un bruit métallique → ÉTEIGNEZ, ne retentez pas.</li>
+<li>Le disque <b>n'est plus détecté</b> du tout par le BIOS/la machine.</li>
+<li>Électronique brûlée, chute, liquide renversé.</li>
+<li>Dans ces cas c'est de la <b>chirurgie mécanique</b> (salle blanche, échange de têtes) : 500 à 2000 €, dans un laboratoire spécialisé. Aucun logiciel ne peut le faire.</li>
+<li>⚠️ N'ouvrez JAMAIS un disque dur vous-même : une poussière invisible sur les plateaux peut détruire les données à jamais.</li>
+</ul>
+
+<p style='color:#e5c07b; font-size:13px; font-weight:bold;'>💡 Mots rassurants</p>
+<ul>
+<li>Un formatage rapide (le plus fréquent) n'est PAS une condamnation : TestDisk ou PhotoRec récupèrent l'essentiel dans la majorité des cas.</li>
+<li>Un fichier effacé par erreur se récupère souvent intégralement s'il n'a pas été réécrit.</li>
+<li>La seule bêtise vraiment irréparable, c'est d'écrire dessus. À partir du moment où vous ne touchez plus à rien… vous avez déjà gagné. 😊</li>
+</ul>
+</div>
+"""
+
+
+# ============================================================
 # KareDiag - Fenêtre d'audit global (Zone 9)
 # ============================================================
 class KAuditWindow(QDialog):
@@ -3588,6 +3811,14 @@ class KRecuperationWindow(QDialog):
         note.setWordWrap(True)
         layout.addWidget(note)
 
+        row_guide = QHBoxLayout()
+        self.btn_guide = QPushButton("❓ Guide : récupérer des données sans faire de bêtises")
+        self.btn_guide.setStyleSheet("background-color: #3f7f3f;")
+        self.btn_guide.clicked.connect(self.ouvrir_kguide)
+        row_guide.addWidget(self.btn_guide)
+        row_guide.addStretch(1)
+        layout.addLayout(row_guide)
+
         groupe_cible = QGroupBox(" Cible à analyser ")
         row_cible = QHBoxLayout()
         row_cible.addWidget(QLabel("Disque / partition :"))
@@ -3648,6 +3879,10 @@ class KRecuperationWindow(QDialog):
 
     def logg(self, message):
         self.log_text.append(message)
+
+    def ouvrir_kguide(self):
+        self.fenetre_kguide = KGuideRecuperationWindow(self)
+        self.fenetre_kguide.exec_()
 
     def charger_cibles(self):
         avant = self.combo_cible.currentData()
@@ -4361,6 +4596,564 @@ class KClonageWindow(QDialog):
         event.accept()
 
 
+# ============================================================
+# KareDiag - Fenêtre de sauvetage de documents (Zone 17)
+# Recherche par formats et copie vers un disque annexe.
+# ============================================================
+class KSauvetageWindow(QDialog):
+    """Zone 17 : récupération des documents d'un disque fatigué."""
+
+    def __init__(self, parent=None, disque_courant=None):
+        super().__init__(parent)
+        self.setWindowTitle("KareDiag - Sauvetage de documents (Zone 17)")
+        self.resize(860, 700)
+        self.setMinimumSize(780, 620)
+        self.disque_courant = disque_courant
+        self.process_recherche = None
+        self.resultats = []
+        self.racine_recherche = None
+        self.arret = False
+        self.point_montage_karediag = None
+
+        self.setStyleSheet("""
+            QDialog { background-color: #181a1f; }
+            QGroupBox {
+                color: #00bcd4; font-weight: bold; font-size: 13px;
+                border: 2px solid #3e4451; border-radius: 8px;
+                margin-top: 12px; background-color: rgba(33, 37, 43, 210);
+            }
+            QGroupBox::title { subcontrol-origin: margin; left: 12px; padding: 0 5px; }
+            QPushButton {
+                background-color: #2188ff; color: white; border-radius: 4px;
+                padding: 6px 12px; font-weight: bold; border: none;
+            }
+            QPushButton:hover { background-color: #006fe6; }
+            QPushButton:disabled { background-color: #3b4252; color: #606b7d; }
+            QLabel { color: #abb2bf; font-size: 12px; }
+            QComboBox, QLineEdit {
+                background-color: #21252b; border: 1px solid #4b5263;
+                border-radius: 4px; padding: 4px; color: #abb2bf;
+            }
+            QTextEdit {
+                background-color: #21252b; border: 1px solid #4b5263;
+                color: #98c379; font-family: monospace; font-size: 11px;
+            }
+            QCheckBox { color: #abb2bf; font-size: 12px; }
+        """)
+
+        layout = QVBoxLayout(self)
+
+        titre = QLabel("Zone 17 - Sauvetage de documents (disque fatigué → disque annexe)")
+        titre.setStyleSheet("font-size: 14px; font-weight: bold; color: #00bcd4;")
+        titre.setAlignment(Qt.AlignCenter)
+        layout.addWidget(titre)
+
+        note = QLabel(
+            "Recherche les fichiers aux formats cochés et les copie vers le disque annexe.\n"
+            "Les fichiers illisibles (secteurs morts) sont SAUTÉS et notés dans le rapport : la copie ne s'arrête jamais.\n"
+            "Pour un disque fatigué, utilisez le montage en LECTURE SEULE : le disque n'est jamais modifié."
+        )
+        note.setWordWrap(True)
+        layout.addWidget(note)
+
+        # ---- Source ----
+        groupe_src = QGroupBox(" Source (disque ou partition à sauver) ")
+        ly_src = QGridLayout(groupe_src)
+
+        self.combo_source = QComboBox()
+        self.combo_source.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
+        ly_src.addWidget(QLabel("Cible :"), 0, 0)
+        ly_src.addWidget(self.combo_source, 0, 1, 1, 2)
+
+        self.btn_rafraichir = QPushButton("Rafraîchir")
+        self.btn_rafraichir.clicked.connect(self.charger_cibles)
+        ly_src.addWidget(self.btn_rafraichir, 0, 3)
+
+        self.chk_lecture_seule = QCheckBox("Monter en lecture seule (recommandé : le disque fatigué n'est jamais modifié)")
+        self.chk_lecture_seule.setChecked(True)
+        ly_src.addWidget(self.chk_lecture_seule, 1, 0, 1, 3)
+
+        self.btn_monter = QPushButton("🔐 Monter en lecture seule")
+        self.btn_monter.clicked.connect(self.monter_lecture_seule)
+        ly_src.addWidget(self.btn_monter, 2, 0)
+
+        self.btn_demonter = QPushButton("Démonter")
+        self.btn_demonter.clicked.connect(self.demonter)
+        ly_src.addWidget(self.btn_demonter, 2, 1)
+
+        self.lbl_montage = QLabel("")
+        self.lbl_montage.setStyleSheet("color: #e5c07b; font-weight: bold;")
+        ly_src.addWidget(self.lbl_montage, 2, 2, 1, 2)
+
+        layout.addWidget(groupe_src)
+
+        # ---- Formats ----
+        groupe_fmt = QGroupBox(" Formats à sauver ")
+        ly_fmt = QGridLayout(groupe_fmt)
+
+        self.chk_familles = {}
+        for i, (nom, exts) in enumerate(FAMILLES_FORMATS):
+            chk = QCheckBox(f"{nom}  ({' '.join(exts[:6])}{'…' if len(exts) > 6 else ''})")
+            chk.setToolTip(" ".join(exts))
+            chk.setChecked(False)
+            self.chk_familles[nom] = chk
+            ly_fmt.addWidget(chk, i // 2, i % 2)
+
+        ly_fmt.addWidget(QLabel("Personnalisés (séparés par des espaces) :"),
+                         (len(FAMILLES_FORMATS) + 1) // 2, 0)
+        self.txt_perso = QLineEdit()
+        self.txt_perso.setPlaceholderText("ex. .cr2 .psd .ai .gcode")
+        ly_fmt.addWidget(self.txt_perso, (len(FAMILLES_FORMATS) + 1) // 2, 1, 1, 2)
+
+        self.chk_arbo = QCheckBox("Conserver l'arborescence (recommandé ; sinon tout à plat avec renommage)")
+        self.chk_arbo.setChecked(True)
+        ly_fmt.addWidget(self.chk_arbo, (len(FAMILLES_FORMATS) + 1) // 2 + 1, 0, 1, 3)
+
+        self.chk_systeme = QCheckBox("⚠ Inclure aussi les dossiers système (déconseillé, très long)")
+        self.chk_systeme.setChecked(False)
+        ly_fmt.addWidget(self.chk_systeme, (len(FAMILLES_FORMATS) + 1) // 2 + 2, 0, 1, 3)
+
+        layout.addWidget(groupe_fmt)
+
+        # ---- Destination ----
+        groupe_dst = QGroupBox(" Destination (disque annexe sain) ")
+        ly_dst = QHBoxLayout(groupe_dst)
+
+        self.txt_destination = QLineEdit()
+        self.txt_destination.setPlaceholderText("Dossier de destination sur le disque annexe...")
+        self.txt_destination.textChanged.connect(self.maj_resume)
+        self.btn_parcourir_dest = QPushButton("Parcourir...")
+        self.btn_parcourir_dest.clicked.connect(self.choisir_destination)
+
+        ly_dst.addWidget(QLabel("Dossier :"))
+        ly_dst.addWidget(self.txt_destination, stretch=1)
+        ly_dst.addWidget(self.btn_parcourir_dest)
+
+        layout.addWidget(groupe_dst)
+
+        self.lbl_resume = QLabel("")
+        self.lbl_resume.setStyleSheet("font-weight: bold; color: #e5c07b;")
+        self.lbl_resume.setWordWrap(True)
+        layout.addWidget(self.lbl_resume)
+
+        row_btns = QHBoxLayout()
+        self.btn_rechercher = QPushButton("🔍 Rechercher les fichiers")
+        self.btn_rechercher.clicked.connect(self.lancer_recherche)
+        self.btn_sauver = QPushButton("💾 Lancer le sauvetage")
+        self.btn_sauver.clicked.connect(self.lancer_sauvetage)
+        self.btn_sauver.setEnabled(False)
+        self.btn_arreter = QPushButton("Arrêter")
+        self.btn_arreter.setEnabled(False)
+        self.btn_arreter.clicked.connect(self.demander_arret)
+        row_btns.addWidget(self.btn_rechercher)
+        row_btns.addWidget(self.btn_sauver)
+        row_btns.addWidget(self.btn_arreter)
+        layout.addLayout(row_btns)
+
+        self.lbl_progression = QLabel("")
+        self.lbl_progression.setStyleSheet("color: #98c379; font-weight: bold;")
+        layout.addWidget(self.lbl_progression)
+
+        groupe_log = QGroupBox(" Journal ")
+        log_layout = QVBoxLayout(groupe_log)
+        self.log_text = QTextEdit()
+        self.log_text.setReadOnly(True)
+        log_layout.addWidget(self.log_text)
+        layout.addWidget(groupe_log, stretch=1)
+
+        self.charger_cibles()
+
+    # ---------- Journal ----------
+    def logg(self, message):
+        self.log_text.append(message)
+
+    # ---------- Source ----------
+    def charger_cibles(self):
+        avant = self.combo_source.currentData()
+        self.combo_source.clear()
+        for b in lister_blocs():
+            if b["type"] in ("disk", "part"):
+                self.combo_source.addItem(b["affichage"], b["nom"])
+        if avant:
+            idx = self.combo_source.findData(avant)
+            if idx >= 0:
+                self.combo_source.setCurrentIndex(idx)
+        elif self.disque_courant:
+            idx = self.combo_source.findData(self.disque_courant)
+            if idx >= 0:
+                self.combo_source.setCurrentIndex(idx)
+
+    def source_selectionnee(self):
+        return self.combo_source.currentData()
+
+    def monter_lecture_seule(self):
+        dev = self.source_selectionnee()
+        if not dev:
+            QMessageBox.warning(self, "Source manquante", "Choisissez d'abord un disque ou une partition.")
+            return
+        point_existant = point_montage_de(dev)
+        if point_existant:
+            if self.chk_lecture_seule.isChecked():
+                self.logg(f"{dev} déjà monté sur {point_existant} : re-montage en lecture seule...")
+                QApplication.processEvents()
+                r = subprocess.run(
+                    prefixe_privilege() + ["mount", "-o", "remount,ro", point_existant],
+                    capture_output=True, text=True
+                )
+                if r.returncode == 0:
+                    self.lbl_montage.setText(f"✅ {point_existant} (lecture seule)")
+                    self.logg(f"{point_existant} remonté en lecture seule.")
+                else:
+                    self.logg(f"Re-montage lecture seule impossible : {r.stderr.strip()}")
+                    QMessageBox.warning(
+                        self, "Re-montage impossible",
+                        f"Impossible de remonter {point_existant} en lecture seule.\n"
+                        f"{r.stderr.strip()}\n\n"
+                        "Démontez-le puis utilisez « Monter en lecture seule », "
+                        "ou continuez en lecture/écriture à vos risques et périls.")
+            else:
+                self.lbl_montage.setText(f"ℹ️ {point_existant} (lecture/écriture)")
+                self.logg(f"{dev} déjà monté sur {point_existant} (lecture/écriture).")
+            self.point_montage_karediag = None
+            return
+        if not self.chk_lecture_seule.isChecked():
+            QMessageBox.warning(
+                self, "Lecture seule décochée",
+                "Sans montage en lecture seule, KareDiag n'effectuera pas de montage automatique :\n"
+                "montez le disque manuellement ou recochez la case.")
+            return
+        self.logg(f"Montage de {dev} en lecture seule sur {POINT_MONTAGE_SAUVETAGE}...")
+        QApplication.processEvents()
+        r_mkdir = subprocess.run(
+            prefixe_privilege() + ["mkdir", "-p", POINT_MONTAGE_SAUVETAGE],
+            capture_output=True, text=True
+        )
+        if r_mkdir.returncode != 0:
+            self.logg("mkdir échoué : " + r_mkdir.stderr.strip())
+            QMessageBox.critical(self, "Montage impossible", r_mkdir.stderr.strip() or "mkdir a échoué.")
+            return
+        r_mount = subprocess.run(
+            prefixe_privilege() + ["mount", "-o", "ro", dev, POINT_MONTAGE_SAUVETAGE],
+            capture_output=True, text=True
+        )
+        if r_mount.returncode != 0:
+            self.logg("mount échoué : " + r_mount.stderr.strip())
+            QMessageBox.critical(
+                self, "Montage impossible",
+                (r_mount.stderr.strip() or "mount a échoué.")
+                + "\n\nPistes : la partition est peut-être corrompue (Zone 5 : réparation fsck) "
+                "ou son système de fichiers non supporté.")
+            return
+        self.point_montage_karediag = POINT_MONTAGE_SAUVETAGE
+        self.lbl_montage.setText(f"✅ {POINT_MONTAGE_SAUVETAGE} (lecture seule)")
+        self.logg(f"{dev} monté en lecture seule sur {POINT_MONTAGE_SAUVETAGE}.")
+
+    def demonter(self):
+        dev = self.source_selectionnee()
+        if self.point_montage_karediag:
+            r = subprocess.run(
+                prefixe_privilege() + ["umount", self.point_montage_karediag],
+                capture_output=True, text=True
+            )
+            if r.returncode == 0:
+                self.logg(f"{self.point_montage_karediag} démonté.")
+                subprocess.run(prefixe_privilege() + ["rmdir", self.point_montage_karediag],
+                               capture_output=True, text=True)
+                self.lbl_montage.setText("")
+            else:
+                self.logg("Démontage impossible : " + r.stderr.strip())
+            self.point_montage_karediag = None
+            return
+        if dev:
+            point_existant = point_montage_de(dev)
+            if point_existant:
+                self.logg(f"{point_existant} est un montage existant du système : KareDiag n'y touche pas "
+                          "(déconnectez-le proprement via l'explorateur de fichiers si besoin).")
+
+    # ---------- Formats ----------
+    def extensions_actives(self):
+        cases = {nom: chk.isChecked() for nom, chk in self.chk_familles.items()}
+        return extensions_familles_actives(cases, self.txt_perso.text())
+
+    # ---------- Destination ----------
+    def choisir_destination(self):
+        chemin = QFileDialog.getExistingDirectory(
+            self, "Dossier de destination (disque annexe)", os.path.expanduser("~"))
+        if chemin:
+            self.txt_destination.setText(chemin)
+            self.maj_resume()
+
+    def maj_resume(self):
+        dest = self.txt_destination.text().strip()
+        if not dest:
+            self.lbl_resume.setText("")
+            return
+        try:
+            libre = shutil.disk_usage(dest).free
+            self.lbl_resume.setText(f"Destination : {dest} — espace libre : {taille_humaine(libre)}")
+        except Exception:
+            self.lbl_resume.setText(f"Destination : {dest} — espace libre inconnu (chemin inexistant ?)")
+
+    # ---------- Recherche ----------
+    def racine_source(self):
+        """Point de montage utilisable pour la recherche, ou None."""
+        dev = self.source_selectionnee()
+        if not dev:
+            return None
+        if self.point_montage_karediag:
+            return self.point_montage_karediag
+        return point_montage_de(dev)
+
+    def lancer_recherche(self):
+        if self.process_recherche is not None:
+            QMessageBox.warning(self, "Recherche en cours", "Une recherche est déjà en cours.")
+            return
+        extensions = self.extensions_actives()
+        if not extensions:
+            QMessageBox.warning(
+                self, "Aucun format",
+                "Cochez au moins une famille de formats\nou saisissez des extensions personnalisées.")
+            return
+        racine = self.racine_source()
+        if not racine:
+            QMessageBox.warning(
+                self, "Source non montée",
+                "Le disque choisi n'est pas monté.\n"
+                "Cliquez sur « Monter en lecture seule » (recommandé pour un disque fatigué).")
+            return
+        self.racine_recherche = racine
+        args = construire_args_recherche(racine, extensions,
+                                         exclure_systeme=not self.chk_systeme.isChecked())
+        if not args:
+            return
+        self.logg("---")
+        self.logg("Recherche (" + str(len(extensions)) + " formats) dans " + racine + " ...")
+        QApplication.processEvents()
+        self.process_recherche = QProcess(self)
+        self.process_recherche.setProcessChannelMode(QProcess.SeparateChannels)
+        self.process_recherche.finished.connect(
+            lambda code, statut: self.recherche_terminee(code, statut))
+        self.process_recherche.errorOccurred.connect(self.erreur_recherche)
+        self.process_recherche.start(args[0], args[1:])
+        self.btn_rechercher.setEnabled(False)
+        self.btn_arreter.setEnabled(True)
+        self.lbl_progression.setText("Recherche en cours...")
+
+    def erreur_recherche(self, erreur):
+        if self.process_recherche is not None and self.process_recherche.state() == QProcess.NotRunning:
+            self.process_recherche = None
+            self.btn_rechercher.setEnabled(True)
+            self.btn_arreter.setEnabled(False)
+            self.lbl_progression.setText("")
+            self.logg("Recherche impossible (find introuvable ?)")
+
+    def recherche_terminee(self, code, statut):
+        process = self.process_recherche
+        self.process_recherche = None
+        self.btn_rechercher.setEnabled(True)
+        self.btn_arreter.setEnabled(False)
+        if process is None:
+            return
+        lignes = bytes(process.readAllStandardOutput()).decode("utf-8", "replace").splitlines()
+        if statut == QProcess.CrashExit or self.arret:
+            self.arret = False
+            self.lbl_progression.setText("Recherche interrompue.")
+            self.logg("Recherche interrompue.")
+            return
+        self.resultats = []
+        ignores = 0
+        for ligne in lignes:
+            chemin = ligne.rstrip("\n")
+            if not chemin:
+                continue
+            try:
+                taille = os.stat(chemin).st_size
+            except OSError:
+                ignores += 1
+                continue
+            self.resultats.append((chemin, taille))
+        total = sum(t for _, t in self.resultats)
+        self.logg(f"{len(self.resultats)} fichier(s) trouvé(s) — {taille_humaine(total)} au total"
+                  + (f" ({ignores} déjà inaccessibles)" if ignores else ""))
+        if not self.resultats:
+            self.lbl_progression.setText("Aucun fichier trouvé — cochez d'autres formats ?")
+            self.btn_sauver.setEnabled(False)
+            return
+        dest = self.txt_destination.text().strip()
+        message = (f"{len(self.resultats)} fichier(s) trouvé(s) — {taille_humaine(total)} à copier")
+        if dest:
+            try:
+                libre = shutil.disk_usage(dest).free
+                message += f" — libre sur destination : {taille_humaine(libre)}"
+                if libre < total:
+                    message += " ⚠ INSUFFISANT"
+                    self.logg("⚠ Espace libre insuffisant sur la destination !")
+            except Exception:
+                pass
+        self.lbl_progression.setText(message)
+        self.btn_sauver.setEnabled(True)
+
+    # ---------- Sauvetage ----------
+    def demander_arret(self):
+        self.arret = True
+        if self.process_recherche is not None:
+            self.process_recherche.kill()
+        self.lbl_progression.setText("Arrêt demandé...")
+
+    def lancer_sauvetage(self):
+        if not self.resultats:
+            QMessageBox.warning(self, "Rien à copier", "Lancez d'abord la recherche.")
+            return
+        dest = self.txt_destination.text().strip()
+        if not dest or not os.path.isdir(dest):
+            QMessageBox.warning(self, "Destination invalide",
+                                "Choisissez un dossier de destination existant\n"
+                                "(sur le disque annexe, PAS sur le disque à sauver).")
+            return
+        racine = self.racine_recherche
+        if racine and os.path.realpath(dest).startswith(os.path.realpath(racine) + os.sep):
+            QMessageBox.critical(
+                self, "Danger : destination sur la source",
+                "La destination se trouve SUR le disque que vous voulez sauver !\n"
+                "Choisissez un dossier sur un AUTRE disque (annexe).")
+            return
+        copies, introuvables = planifier_copies(
+            [c for c, _ in self.resultats], racine, dest, self.chk_arbo.isChecked())
+        total_octets = sum(t for _, _, t in copies)
+        try:
+            libre = shutil.disk_usage(dest).free
+            if libre < total_octets:
+                QMessageBox.critical(
+                    self, "Espace insuffisant",
+                    f"Il faut {taille_humaine(total_octets)} mais il n'y a que "
+                    f"{taille_humaine(libre)} de libre sur {dest}.\n"
+                    "Libérez de l'espace ou changez de destination.")
+                return
+        except Exception:
+            pass
+        if introuvables:
+            self.logg(f"{len(introuvables)} fichier(s) déjà devenu(s) inaccessible(s) depuis la recherche.")
+        self.logg("---")
+        self.logg(f"Sauvetage de {len(copies)} fichier(s) ({taille_humaine(total_octets)}) vers {dest}")
+        QApplication.processEvents()
+        copies_ok = 0
+        octets_ok = 0
+        erreurs = []
+        self.arret = False
+        self.btn_sauver.setEnabled(False)
+        self.btn_rechercher.setEnabled(False)
+        self.btn_arreter.setEnabled(True)
+        total = len(copies)
+        for i, (source, cible, taille) in enumerate(copies, 1):
+            if self.arret:
+                self.logg(f"Sauvetage interrompu à la demande ({i - 1}/{total} fichiers traités).")
+                break
+            try:
+                dossier_cible = os.path.dirname(cible)
+                if dossier_cible and not os.path.isdir(dossier_cible):
+                    os.makedirs(dossier_cible, exist_ok=True)
+                cible_finale = nom_destination_unique(cible)
+                shutil.copy2(source, cible_finale)
+                copies_ok += 1
+                octets_ok += taille
+            except Exception as e:
+                erreurs.append(f"{source} — {e}")
+                if len(erreurs) <= 50:
+                    self.logg(f"⚠ ILLISIBLE, sauté : {source}")
+            if i % 5 == 0 or i == total:
+                self.lbl_progression.setText(
+                    f"Copié {i}/{total} fichiers — {taille_humaine(octets_ok)} / {taille_humaine(total_octets)}")
+                QApplication.processEvents()
+        self.btn_sauver.setEnabled(True)
+        self.btn_rechercher.setEnabled(True)
+        self.btn_arreter.setEnabled(False)
+        self.ecrire_rapport(dest, copies_ok, octets_ok, total, erreurs, introuvables)
+        titre = "Sauvetage terminé ✅" if not self.arret else "Sauvetage interrompu"
+        message = (f"{copies_ok}/{total} fichier(s) copié(s) ({taille_humaine(octets_ok)}).\n"
+                   f"{len(erreurs)} fichier(s) illisible(s) sauté(s).\n\n"
+                   f"Rapport complet : {os.path.join(dest, 'rapport_sauvetage_karediag.txt')}")
+        if self.arret:
+            self.arret = False
+        if erreurs:
+            QMessageBox.warning(self, titre, message)
+        else:
+            QMessageBox.information(self, titre, message)
+
+    def ecrire_rapport(self, dest, copies_ok, octets_ok, total, erreurs, introuvables):
+        chemin_rapport = os.path.join(dest, "rapport_sauvetage_karediag.txt")
+        try:
+            with open(chemin_rapport, "w", encoding="utf-8") as f:
+                f.write(f"KareDiag V-{VERSION_APPLICATION} — Rapport de sauvetage de documents (Zone 17)\n")
+                f.write(f"Date : {datetime.now().strftime('%d/%m/%Y %H:%M:%S')}\n")
+                f.write(f"Source : {self.racine_recherche}\n")
+                f.write(f"Destination : {dest}\n")
+                f.write(f"Fichiers copiés : {copies_ok}/{total} ({taille_humaine(octets_ok)})\n")
+                f.write(f"Fichiers illisibles sautés : {len(erreurs)}\n")
+                if erreurs:
+                    f.write("\n=== Fichiers illisibles (secteurs morts ou permissions) ===\n")
+                    for ligne in erreurs:
+                        f.write(ligne + "\n")
+                if introuvables:
+                    f.write("\n=== Fichiers disparus entre la recherche et la copie ===\n")
+                    for ligne in introuvables:
+                        f.write(ligne + "\n")
+            self.logg("Rapport écrit : " + chemin_rapport)
+        except Exception as e:
+            self.logg(f"⚠ Rapport non écrit : {e}")
+
+    def closeEvent(self, event):
+        self.arret = True
+        if self.process_recherche is not None:
+            self.process_recherche.kill()
+        event.accept()
+
+
+# ============================================================
+# KareDiag - Fenêtre guide de récupération (Zone 18)
+# Pure information : guide le novice et prévient les bêtises.
+# ============================================================
+class KGuideRecuperationWindow(QDialog):
+    """Zone 18 : guide de récupération de données (aucune action)."""
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setWindowTitle("KareDiag - Guide : récupérer des données (Zone 18)")
+        self.resize(860, 720)
+        self.setMinimumSize(760, 560)
+
+        self.setStyleSheet("""
+            QDialog { background-color: #181a1f; }
+            QPushButton {
+                background-color: #2188ff; color: white; border-radius: 4px;
+                padding: 6px 12px; font-weight: bold; border: none;
+            }
+            QPushButton:hover { background-color: #006fe6; }
+            QTextBrowser {
+                background-color: #21252b; border: 1px solid #4b5263;
+                border-radius: 6px; padding: 8px;
+            }
+        """)
+
+        layout = QVBoxLayout(self)
+
+        titre = QLabel("Zone 18 - Guide : récupérer des données sans faire de bêtises")
+        titre.setStyleSheet("font-size: 14px; font-weight: bold; color: #00bcd4;")
+        titre.setAlignment(Qt.AlignCenter)
+        layout.addWidget(titre)
+
+        navigateur = QTextBrowser()
+        navigateur.setOpenExternalLinks(False)
+        navigateur.setHtml(html_guide_recuperation())
+        layout.addWidget(navigateur, stretch=1)
+
+        boutons = QHBoxLayout()
+        boutons.addStretch(1)
+        btn_fermer = QPushButton("Fermer")
+        btn_fermer.clicked.connect(self.accept)
+        boutons.addWidget(btn_fermer)
+        layout.addLayout(boutons)
+
+
 class KDiskApp(QMainWindow):
     def __init__(self):
         super().__init__()
@@ -4759,6 +5552,45 @@ class KDiskApp(QMainWindow):
         self.group_zone15.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Fixed)
         self.group_zone15.setLayout(layout_zone15)
         main_layout.addWidget(self.group_zone15)
+
+        # ==========================================
+        # ZONE 17 : Sauvetage de documents
+        # (hors zone verrouillée : le montage éventuel
+        #  s'élève à la demande dans la fenêtre dédiée)
+        # ==========================================
+        self.group_zone17 = QGroupBox(" Zone 17 : Sauvetage de documents ")
+        layout_zone17 = QHBoxLayout()
+
+        lbl_ksauvetage = QLabel("Recherche par formats (.jpg, .png, .pdf, .doc, .odt...) et copie vers un disque annexe — pour récupérer les données d'un disque fatigué (montage lecture seule recommandé).")
+        lbl_ksauvetage.setWordWrap(False)
+        self.btn_open_ksauvetage = QPushButton("📁 Sauvetage de documents")
+        self.btn_open_ksauvetage.clicked.connect(self.ouvrir_ksauvetage)
+
+        layout_zone17.addWidget(lbl_ksauvetage, stretch=1)
+        layout_zone17.addWidget(self.btn_open_ksauvetage)
+        layout_zone17.setContentsMargins(9, 2, 9, 2)
+        self.group_zone17.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Fixed)
+        self.group_zone17.setLayout(layout_zone17)
+        main_layout.addWidget(self.group_zone17)
+
+        # ==========================================
+        # ZONE 18 : Guide de récupération de données
+        # (information pure : aucun privilège requis)
+        # ==========================================
+        self.group_zone18 = QGroupBox(" Zone 18 : Guide de récupération de données ")
+        layout_zone18 = QHBoxLayout()
+
+        lbl_kguide = QLabel("Vrai/faux du formatage, réflexes d'or, protocole recommandé (Zones 5 → 4 → 3 → 17), quand appeler un professionnel.")
+        self.btn_open_kguide = QPushButton("❓ Ouvrir le guide")
+        self.btn_open_kguide.setStyleSheet("background-color: #3f7f3f;")
+        self.btn_open_kguide.clicked.connect(self.ouvrir_kguide)
+
+        layout_zone18.addWidget(lbl_kguide, stretch=1)
+        layout_zone18.addWidget(self.btn_open_kguide)
+        layout_zone18.setContentsMargins(9, 2, 9, 2)
+        self.group_zone18.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Fixed)
+        self.group_zone18.setLayout(layout_zone18)
+        main_layout.addWidget(self.group_zone18)
 
         # ==========================================
         # ZONE 16 : Signature / crédits
@@ -5325,6 +6157,14 @@ Date / Contexte : Analyse Kaisen Linux - KareDiag
     def ouvrir_kclonage(self):
         self.fenetre_kclonage = KClonageWindow(self, self.extraire_chemin_disque())
         self.fenetre_kclonage.exec_()
+
+    def ouvrir_ksauvetage(self):
+        self.fenetre_ksauvetage = KSauvetageWindow(self, self.extraire_chemin_disque())
+        self.fenetre_ksauvetage.exec_()
+
+    def ouvrir_kguide(self):
+        self.fenetre_kguide = KGuideRecuperationWindow(self)
+        self.fenetre_kguide.exec_()
 
     def ouvrir_koutils_disques(self):
         self.fenetre_koutils_disques = KOutilsDisquesWindow(self, self.extraire_chemin_disque())
