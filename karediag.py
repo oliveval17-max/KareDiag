@@ -15,14 +15,14 @@ from PyQt5.QtWidgets import (
     QGroupBox, QLabel, QLineEdit, QPushButton, QComboBox, QMessageBox,
     QTextEdit, QDialog, QFileDialog, QStackedWidget, QSizePolicy,
     QProgressBar, QTableWidget, QTableWidgetItem, QHeaderView,
-    QAbstractItemView, QScrollArea, QFrame, QCheckBox
+    QAbstractItemView, QScrollArea, QFrame, QCheckBox, QTextBrowser
 )
 from PyQt5.QtCore import Qt, QTimer, QProcess, QPoint
 from PyQt5.QtGui import (QColor, QBrush, QIcon, QPixmap, QPainter, QPen,
                          QFont, QPainterPath)
 
 NOM_APPLICATION = "KareDiag"
-VERSION_APPLICATION = "8.5.0"
+VERSION_APPLICATION = "8.6.0"
 
 
 # ============================================================
@@ -2372,6 +2372,64 @@ def point_montage_de(chemin_bloc):
 
 
 # ============================================================
+# KareDiag - Guide de récupération de données (Zone 18)
+# Contenu HTML statique (fonction pure, testable sans Qt).
+# ============================================================
+
+def html_guide_recuperation():
+    """Contenu du guide : vrai/faux du formatage, réflexes, protocole."""
+    return """
+<div style='color:#abb2bf; font-size:12px;'>
+<p style='color:#00bcd4; font-size:14px; font-weight:bold;'>🧭 Guide : récupérer des données — ce qu'il faut savoir AVANT d'agir</p>
+
+<p style='color:#e5c07b; font-size:13px; font-weight:bold;'>⚠️ Règle n°1 : NE RIEN ÉCRIRE sur le disque en détresse</p>
+<ul>
+<li>Pas d'installation de logiciel, pas de téléchargement, pas de photo, rien.</li>
+<li>Chaque octet écrit peut écraser définitivement un fichier encore récupérable.</li>
+<li>Ne re-formatez JAMAIS « pour réparer » : un formatage rapide de plus ne détruit pas les données, mais un formatage complet les efface pour de bon.</li>
+<li>Idéal : éteindre la machine et travailler depuis une session de secours (votre clé KareDiag !).</li>
+</ul>
+
+<p style='color:#e5c07b; font-size:13px; font-weight:bold;'>📖 Le vrai/faux du formatage</p>
+<table width='100%' cellpadding='4' cellspacing='0' border='1' style='border-color:#3e4451;'>
+<tr style='color:#00bcd4;'><td><b>Situation</b></td><td><b>Ce qui s'est réellement passé</b></td><td><b>Récupérable ?</b></td></tr>
+<tr><td>Formatage <b>rapide</b> (défaut Windows)</td><td>Seule la table des fichiers (l'index !) est effacée. Les données sont toujours sur le disque, comme un livre dont on aurait arraché le sommaire.</td><td style='color:#98c379;'><b>OUI, de bons espoirs</b></td></tr>
+<tr><td>Formatage <b>complet</b> (Windows récent)</td><td>Windows a écrit des zéros sur tout le disque.</td><td style='color:#d16969;'>Très difficile, réservé aux laboratoires</td></tr>
+<tr><td>HDD effacé <b>puis réutilisé</b></td><td>Les nouvelles données ont écrasé des secteurs.</td><td style='color:#e5c07b;'>Partiel : ce qui n'a pas été réécrit</td></tr>
+<tr><td><b>SSD</b> effacé</td><td>Le TRIM purge les blocs libres en arrière-plan, sous quelques jours.</td><td style='color:#d16969;'>Quasiment impossible après coup</td></tr>
+</table>
+
+<p style='color:#e5c07b; font-size:13px; font-weight:bold;'>🛠️ Le protocole recommandé (dans l'ordre)</p>
+<ol>
+<li><b>Arrêter d'utiliser le disque</b> (règle n°1).</li>
+<li><b>Zone 5 — Lecture SMART</b> : le diagnostic de santé (secteurs réalloués, erreurs). C'est lui qui décide de la suite.</li>
+<li><b>Disque qui rame, cliquette ou affiche des secteurs défectueux ? → Zone 4 : cloner en image .img</b> (ddrescue). Ensuite on travaille EXCLUSIVEMENT sur l'image : l'original ne reçoit plus un seul accès. C'est la règle d'or des professionnels.</li>
+<li><b>Zone 3 — TestDisk</b> : tente de reconstruire la table effacée → le disque (ou l'image) retrouve ses fichiers comme avant. Le jackpot.</li>
+<li><b>Zone 3 — PhotoRec</b> : si la table est perdue, il scanne les secteurs bruts à la recherche de signatures (JPEG, PDF, MP3…) et reforge les fichiers un par un. Noms perdus (f123456.jpg) mais contenu sauvé.</li>
+<li><b>Zone 17 — Sauvetage de documents</b> : sur le disque monté en lecture seule (ou sur l'image), copie filtrée par formats vers un disque annexe sain, avec rapport.</li>
+<li><b>Restituer</b> : vérifiez les fichiers importants, remettez-les au propriétaire AVEC le rapport (fichiers sauvés / fichiers perdus).</li>
+</ol>
+
+<p style='color:#e5c07b; font-size:13px; font-weight:bold;'>🏥 Quand appeler un professionnel ?</p>
+<ul>
+<li>Le disque <b>cliquette</b>, gratte ou fait un bruit métallique → ÉTEIGNEZ, ne retentez pas.</li>
+<li>Le disque <b>n'est plus détecté</b> du tout par le BIOS/la machine.</li>
+<li>Électronique brûlée, chute, liquide renversé.</li>
+<li>Dans ces cas c'est de la <b>chirurgie mécanique</b> (salle blanche, échange de têtes) : 500 à 2000 €, dans un laboratoire spécialisé. Aucun logiciel ne peut le faire.</li>
+<li>⚠️ N'ouvrez JAMAIS un disque dur vous-même : une poussière invisible sur les plateaux peut détruire les données à jamais.</li>
+</ul>
+
+<p style='color:#e5c07b; font-size:13px; font-weight:bold;'>💡 Mots rassurants</p>
+<ul>
+<li>Un formatage rapide (le plus fréquent) n'est PAS une condamnation : TestDisk ou PhotoRec récupèrent l'essentiel dans la majorité des cas.</li>
+<li>Un fichier effacé par erreur se récupère souvent intégralement s'il n'a pas été réécrit.</li>
+<li>La seule bêtise vraiment irréparable, c'est d'écrire dessus. À partir du moment où vous ne touchez plus à rien… vous avez déjà gagné. 😊</li>
+</ul>
+</div>
+"""
+
+
+# ============================================================
 # KareDiag - Fenêtre d'audit global (Zone 9)
 # ============================================================
 class KAuditWindow(QDialog):
@@ -3753,6 +3811,14 @@ class KRecuperationWindow(QDialog):
         note.setWordWrap(True)
         layout.addWidget(note)
 
+        row_guide = QHBoxLayout()
+        self.btn_guide = QPushButton("❓ Guide : récupérer des données sans faire de bêtises")
+        self.btn_guide.setStyleSheet("background-color: #3f7f3f;")
+        self.btn_guide.clicked.connect(self.ouvrir_kguide)
+        row_guide.addWidget(self.btn_guide)
+        row_guide.addStretch(1)
+        layout.addLayout(row_guide)
+
         groupe_cible = QGroupBox(" Cible à analyser ")
         row_cible = QHBoxLayout()
         row_cible.addWidget(QLabel("Disque / partition :"))
@@ -3813,6 +3879,10 @@ class KRecuperationWindow(QDialog):
 
     def logg(self, message):
         self.log_text.append(message)
+
+    def ouvrir_kguide(self):
+        self.fenetre_kguide = KGuideRecuperationWindow(self)
+        self.fenetre_kguide.exec_()
 
     def charger_cibles(self):
         avant = self.combo_cible.currentData()
@@ -5038,6 +5108,52 @@ class KSauvetageWindow(QDialog):
         event.accept()
 
 
+# ============================================================
+# KareDiag - Fenêtre guide de récupération (Zone 18)
+# Pure information : guide le novice et prévient les bêtises.
+# ============================================================
+class KGuideRecuperationWindow(QDialog):
+    """Zone 18 : guide de récupération de données (aucune action)."""
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setWindowTitle("KareDiag - Guide : récupérer des données (Zone 18)")
+        self.resize(860, 720)
+        self.setMinimumSize(760, 560)
+
+        self.setStyleSheet("""
+            QDialog { background-color: #181a1f; }
+            QPushButton {
+                background-color: #2188ff; color: white; border-radius: 4px;
+                padding: 6px 12px; font-weight: bold; border: none;
+            }
+            QPushButton:hover { background-color: #006fe6; }
+            QTextBrowser {
+                background-color: #21252b; border: 1px solid #4b5263;
+                border-radius: 6px; padding: 8px;
+            }
+        """)
+
+        layout = QVBoxLayout(self)
+
+        titre = QLabel("Zone 18 - Guide : récupérer des données sans faire de bêtises")
+        titre.setStyleSheet("font-size: 14px; font-weight: bold; color: #00bcd4;")
+        titre.setAlignment(Qt.AlignCenter)
+        layout.addWidget(titre)
+
+        navigateur = QTextBrowser()
+        navigateur.setOpenExternalLinks(False)
+        navigateur.setHtml(html_guide_recuperation())
+        layout.addWidget(navigateur, stretch=1)
+
+        boutons = QHBoxLayout()
+        boutons.addStretch(1)
+        btn_fermer = QPushButton("Fermer")
+        btn_fermer.clicked.connect(self.accept)
+        boutons.addWidget(btn_fermer)
+        layout.addLayout(boutons)
+
+
 class KDiskApp(QMainWindow):
     def __init__(self):
         super().__init__()
@@ -5456,6 +5572,25 @@ class KDiskApp(QMainWindow):
         self.group_zone17.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Fixed)
         self.group_zone17.setLayout(layout_zone17)
         main_layout.addWidget(self.group_zone17)
+
+        # ==========================================
+        # ZONE 18 : Guide de récupération de données
+        # (information pure : aucun privilège requis)
+        # ==========================================
+        self.group_zone18 = QGroupBox(" Zone 18 : Guide de récupération de données ")
+        layout_zone18 = QHBoxLayout()
+
+        lbl_kguide = QLabel("Vrai/faux du formatage, réflexes d'or, protocole recommandé (Zones 5 → 4 → 3 → 17), quand appeler un professionnel.")
+        self.btn_open_kguide = QPushButton("❓ Ouvrir le guide")
+        self.btn_open_kguide.setStyleSheet("background-color: #3f7f3f;")
+        self.btn_open_kguide.clicked.connect(self.ouvrir_kguide)
+
+        layout_zone18.addWidget(lbl_kguide, stretch=1)
+        layout_zone18.addWidget(self.btn_open_kguide)
+        layout_zone18.setContentsMargins(9, 2, 9, 2)
+        self.group_zone18.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Fixed)
+        self.group_zone18.setLayout(layout_zone18)
+        main_layout.addWidget(self.group_zone18)
 
         # ==========================================
         # ZONE 16 : Signature / crédits
@@ -6026,6 +6161,10 @@ Date / Contexte : Analyse Kaisen Linux - KareDiag
     def ouvrir_ksauvetage(self):
         self.fenetre_ksauvetage = KSauvetageWindow(self, self.extraire_chemin_disque())
         self.fenetre_ksauvetage.exec_()
+
+    def ouvrir_kguide(self):
+        self.fenetre_kguide = KGuideRecuperationWindow(self)
+        self.fenetre_kguide.exec_()
 
     def ouvrir_koutils_disques(self):
         self.fenetre_koutils_disques = KOutilsDisquesWindow(self, self.extraire_chemin_disque())
