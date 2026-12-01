@@ -22,7 +22,7 @@ from PyQt5.QtGui import (QColor, QBrush, QIcon, QPixmap, QPainter, QPen,
                          QFont, QPainterPath)
 
 NOM_APPLICATION = "KareDiag"
-VERSION_APPLICATION = "8.6.1"
+VERSION_APPLICATION = "8.6.2"
 
 
 # ============================================================
@@ -2390,7 +2390,7 @@ def point_montage_de(chemin_bloc):
 
 
 # ============================================================
-# KareDiag - Guide de récupération de données (Zone 18)
+# KareDiag - Guide de récupération de données (Zone 16)
 # Contenu HTML statique (fonction pure, testable sans Qt).
 # ============================================================
 
@@ -5136,15 +5136,15 @@ class KSauvetageWindow(QDialog):
 
 
 # ============================================================
-# KareDiag - Fenêtre guide de récupération (Zone 18)
+# KareDiag - Fenêtre guide de récupération (Zone 16)
 # Pure information : guide le novice et prévient les bêtises.
 # ============================================================
 class KGuideRecuperationWindow(QDialog):
-    """Zone 18 : guide de récupération de données (aucune action)."""
+    """Zone 16 : guide de récupération de données (aucune action)."""
 
     def __init__(self, parent=None):
         super().__init__(parent)
-        self.setWindowTitle("KareDiag - Guide : récupérer des données (Zone 18)")
+        self.setWindowTitle("KareDiag - Guide : récupérer des données (Zone 16)")
         self.resize(860, 720)
         self.setMinimumSize(760, 560)
 
@@ -5163,7 +5163,7 @@ class KGuideRecuperationWindow(QDialog):
 
         layout = QVBoxLayout(self)
 
-        titre = QLabel("Zone 18 - Guide : récupérer des données sans faire de bêtises")
+        titre = QLabel("Zone 16 - Guide : récupérer des données sans faire de bêtises")
         titre.setStyleSheet("font-size: 14px; font-weight: bold; color: #00bcd4;")
         titre.setAlignment(Qt.AlignCenter)
         layout.addWidget(titre)
@@ -5581,6 +5581,25 @@ class KDiskApp(QMainWindow):
         main_layout.addWidget(self.group_zone15)
 
         # ==========================================
+        # ZONE 16 : Guide de récupération de données
+        # (information pure : aucun privilège requis)
+        # ==========================================
+        self.group_zone16 = QGroupBox(" Zone 16 : Guide de récupération de données ")
+        layout_zone16 = QHBoxLayout()
+
+        lbl_kguide = QLabel("Vrai/faux du formatage, réflexes d'or, protocole recommandé (Zones 5 → 4 → 3 → 17), quand appeler un professionnel.")
+        self.btn_open_kguide = QPushButton("❓ Ouvrir le guide")
+        self.btn_open_kguide.setStyleSheet("background-color: #3f7f3f;")
+        self.btn_open_kguide.clicked.connect(self.ouvrir_kguide)
+
+        layout_zone16.addWidget(lbl_kguide, stretch=1)
+        layout_zone16.addWidget(self.btn_open_kguide)
+        layout_zone16.setContentsMargins(9, 2, 9, 2)
+        self.group_zone16.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Fixed)
+        self.group_zone16.setLayout(layout_zone16)
+        main_layout.addWidget(self.group_zone16)
+
+        # ==========================================
         # ZONE 17 : Sauvetage de documents
         # (hors zone verrouillée : le montage éventuel
         #  s'élève à la demande dans la fenêtre dédiée)
@@ -5601,30 +5620,11 @@ class KDiskApp(QMainWindow):
         main_layout.addWidget(self.group_zone17)
 
         # ==========================================
-        # ZONE 18 : Guide de récupération de données
-        # (information pure : aucun privilège requis)
-        # ==========================================
-        self.group_zone18 = QGroupBox(" Zone 18 : Guide de récupération de données ")
-        layout_zone18 = QHBoxLayout()
-
-        lbl_kguide = QLabel("Vrai/faux du formatage, réflexes d'or, protocole recommandé (Zones 5 → 4 → 3 → 17), quand appeler un professionnel.")
-        self.btn_open_kguide = QPushButton("❓ Ouvrir le guide")
-        self.btn_open_kguide.setStyleSheet("background-color: #3f7f3f;")
-        self.btn_open_kguide.clicked.connect(self.ouvrir_kguide)
-
-        layout_zone18.addWidget(lbl_kguide, stretch=1)
-        layout_zone18.addWidget(self.btn_open_kguide)
-        layout_zone18.setContentsMargins(9, 2, 9, 2)
-        self.group_zone18.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Fixed)
-        self.group_zone18.setLayout(layout_zone18)
-        main_layout.addWidget(self.group_zone18)
-
-        # ==========================================
-        # ZONE 16 : Signature / crédits
+        # ZONE 18 : Signature / crédits
         # (aucune fonction active : présentation uniquement)
         # ==========================================
-        self.group_zone16 = QGroupBox(" Zone 16 : Conception ")
-        layout_zone16 = QHBoxLayout()
+        self.group_zone18 = QGroupBox(" Zone 18 : Conception ")
+        layout_zone18 = QHBoxLayout()
 
         lbl_kredits = QLabel(
             f"oliveval17-max avec Mistral Vibe Code : KareDiag "
@@ -5642,11 +5642,11 @@ class KDiskApp(QMainWindow):
         ligne_kredits.addSpacing(6)
         ligne_kredits.addWidget(lbl_drapeau)
         ligne_kredits.addStretch(1)
-        layout_zone16.addLayout(ligne_kredits, stretch=1)
-        layout_zone16.setContentsMargins(9, 2, 9, 2)
-        self.group_zone16.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Fixed)
-        self.group_zone16.setLayout(layout_zone16)
-        main_layout.addWidget(self.group_zone16)
+        layout_zone18.addLayout(ligne_kredits, stretch=1)
+        layout_zone18.setContentsMargins(9, 2, 9, 2)
+        self.group_zone18.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Fixed)
+        self.group_zone18.setLayout(layout_zone18)
+        main_layout.addWidget(self.group_zone18)
 
         main_layout.addStretch(1)
         self.set_zones_enabled(False)
@@ -5890,6 +5890,15 @@ class KDiskApp(QMainWindow):
                     return
                 self.lbl_warning_format.setText("Formatage en cours...")
                 self.lbl_warning_format.setStyleSheet("font-weight: bold; color: #e5c07b;")
+                # Zone 14 : l'opération est bloquante (pas de chrono réel possible
+                # ici), on affiche donc un message informatif plutôt qu'un décompte.
+                self.timer_decompte.stop()
+                self.secondes_restantes = 0
+                self.lbl_countdown_title.setText("Formatage :")
+                self.lbl_countdown_val.setText(
+                    f"en cours sur {disque} — durée non prévisible (jusqu'à ~30 min selon le disque)"
+                )
+                self.lbl_countdown_val.setStyleSheet("font-weight: bold; color: #e5c07b;")
                 QApplication.processEvents()
                 disque_sh = shlex.quote(disque)
                 script = f"""set -e
@@ -5935,6 +5944,9 @@ udevadm settle
                         pass
                     self.lbl_warning_format.setText("Opérations terminées")
                     self.lbl_warning_format.setStyleSheet("font-weight: bold; color: #98c379;")
+                    self.lbl_countdown_title.setText("Formatage :")
+                    self.lbl_countdown_val.setText(f"terminé sur {disque} ✅")
+                    self.lbl_countdown_val.setStyleSheet("font-weight: bold; color: #98c379;")
                     QMessageBox.information(
                         self, "Succès",
                         f"Formatage réussi en {format_choisi}.{part_info}"
@@ -5942,6 +5954,9 @@ udevadm settle
                 else:
                     self.lbl_warning_format.setText("Échec du formatage")
                     self.lbl_warning_format.setStyleSheet("font-weight: bold; color: #e06c75;")
+                    self.lbl_countdown_title.setText("Formatage :")
+                    self.lbl_countdown_val.setText(f"échoué sur {disque} ❌")
+                    self.lbl_countdown_val.setStyleSheet("font-weight: bold; color: #e06c75;")
                     raison = result.stderr.strip() or result.stdout.strip() or "Raison inconnue"
                     if result.returncode == 3:
                         raison = "La partition n'a pas pu être détectée après le partitionnement."
@@ -5949,6 +5964,9 @@ udevadm settle
             except Exception as e:
                 self.lbl_warning_format.setText("Échec du formatage")
                 self.lbl_warning_format.setStyleSheet("font-weight: bold; color: #e06c75;")
+                self.lbl_countdown_title.setText("Formatage :")
+                self.lbl_countdown_val.setText(f"échoué sur {disque} ❌")
+                self.lbl_countdown_val.setStyleSheet("font-weight: bold; color: #e06c75;")
                 QMessageBox.critical(self, "Erreur système", str(e))
 
     # ==========================================
