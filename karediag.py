@@ -5726,7 +5726,7 @@ class KDiskApp(QMainWindow):
         self.group_zone16 = QGroupBox(" Zone 16 : Guide de récupération de données ")
         layout_zone16 = QHBoxLayout()
 
-        lbl_kguide = QLabel("Vrai/faux du formatage, réflexes d'or, protocole recommandé (Zones 5 → 4 → 3 → 17), quand appeler un professionnel.")
+        lbl_kguide = QLabel("Vrai / Faux formatage, réflexes d'or, protocole recommandé (Zones 5 → 4 → 3 → 17), quand appeler un professionnel.")
         self.btn_open_kguide = QPushButton("❓ Ouvrir le guide")
         self.btn_open_kguide.setStyleSheet("background-color: #3f7f3f;")
         self.btn_open_kguide.clicked.connect(self.ouvrir_kguide)
