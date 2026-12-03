@@ -10,6 +10,7 @@ import glob
 import getpass
 import pwd
 from datetime import datetime
+from html import escape
 from PyQt5.QtWidgets import (
     QApplication, QMainWindow, QWidget, QVBoxLayout, QHBoxLayout, QGridLayout,
     QGroupBox, QLabel, QLineEdit, QPushButton, QComboBox, QMessageBox,
@@ -37,6 +38,55 @@ def est_root():
 def prefixe_privilege():
     """Préfixe des commandes sensibles : vide si KareDiag tourne déjà en root."""
     return [] if est_root() else ["pkexec"]
+
+
+def uid_proprietaire_original():
+    """(uid, gid) de l'utilisateur d'origine, avant l'élévation pkexec/sudo.
+
+    Renvoie None si l'identifiant est absent ou inconnu (contexte de test,
+    lancement direct en root...).
+    """
+    valeur = os.environ.get("PKEXEC_UID") or os.environ.get("SUDO_UID") or ""
+    try:
+        uid = int(valeur)
+    except ValueError:
+        return None
+    try:
+        return (uid, pwd.getpwuid(uid).pw_gid)
+    except KeyError:
+        return None
+
+
+def rendre_proprietaire(chemin, log_fn=None):
+    """Rend un fichier ou dossier (récursif) à l'utilisateur d'origine.
+
+    PhotoRec et ddrescue tournent en root : leurs sorties (dossiers
+    recup.X, journal ddrescue) lui appartiennent sinon, et l'utilisateur
+    ne peut ni les lire ni les déplacer. Sans effet si KareDiag ne tourne
+    pas élevé ou si l'utilisateur d'origine est introuvable ; les échecs
+    sont seulement journalisés (l'opération reste réussie).
+    """
+    if not est_root():
+        return
+    cible = uid_proprietaire_original()
+    if cible is None:
+        if log_fn:
+            log_fn("Utilisateur d'origine inconnu (PKEXEC_UID absent) : "
+                   "fichiers laissés en propriété de root.")
+        return
+    uid, gid = cible
+    args = ["chown", "-R", f"{uid}:{gid}", "--", chemin]
+    try:
+        resultat = subprocess.run(args, capture_output=True, text=True)
+        if resultat.returncode == 0:
+            if log_fn:
+                log_fn(f"Fichiers rendus à l'utilisateur d'origine (uid {uid}).")
+        elif log_fn:
+            log_fn("chown a échoué : "
+                   + (resultat.stderr.strip() or f"code retour {resultat.returncode}"))
+    except OSError as e:
+        if log_fn:
+            log_fn(f"chown impossible : {e}")
 
 
 def elever_application():
@@ -2226,15 +2276,19 @@ FAMILLES_FORMATS = [
 ]
 
 # Dossiers système exclus de la recherche (insensible à la casse).
-# Les corbeilles (.trash* : .Trash, .Trash-1000, .Trashes... et tout
-# dossier « trash ») sont exclues : elles contiennent des fichiers que
-# l'utilisateur a volontairement supprimés.
 DOSSIERS_SYSTEME_EXCLUS = {
     "windows", "program files", "program files (x86)", "programdata",
     "$recycle.bin", "system volume information", "appdata",
     "proc", "sys", "dev", "run", "var", "usr", "bin", "sbin",
     "lib", "lib32", "lib64", "libx32", "boot", "etc", "opt",
     "snap", "flatpak", "tmp", ".snapshots",
+}
+
+# Corbeilles (.trash* : .Trash, .Trash-1000, .Trashes... et tout dossier
+# « trash »), exclues par défaut : elles contiennent des fichiers que
+# l'utilisateur a volontairement supprimés. La Zone 17 permet toutefois
+# de les inclure (case « Inclure les corbeilles »).
+CORBEILLES_EXCLUES = {
     ".trash*", "trash",
 }
 
@@ -2299,11 +2353,13 @@ def taille_humaine(nb_octets):
             return f"{nb:.1f} {unite}"
 
 
-def construire_args_recherche(racine, extensions, exclure_systeme=True):
+def construire_args_recherche(racine, extensions, exclure_systeme=True,
+                              exclure_corbeilles=True):
     """Construit la liste d'arguments de find (fonction pure, testable).
 
-    Prune les dossiers système puis imprime les fichiers dont le nom
-    correspond à l'une des extensions (insensible à la casse).
+    Prune les dossiers système et (sauf demande explicite) les corbeilles,
+    puis imprime les fichiers dont le nom correspond à l'une des
+    extensions (insensible à la casse).
     """
     if not racine or not extensions:
         return None
@@ -2311,6 +2367,13 @@ def construire_args_recherche(racine, extensions, exclure_systeme=True):
     if exclure_systeme:
         args += ["(", "-type", "d", "("]
         for i, nom in enumerate(sorted(DOSSIERS_SYSTEME_EXCLUS)):
+            if i:
+                args += ["-o"]
+            args += ["-iname", nom]
+        args += [")", "-prune", ")", "-o"]
+    if exclure_corbeilles:
+        args += ["(", "-type", "d", "("]
+        for i, nom in enumerate(sorted(CORBEILLES_EXCLUES)):
             if i:
                 args += ["-o"]
             args += ["-iname", nom]
@@ -2745,10 +2808,10 @@ class KAuditWindow(QDialog):
                 libelle, couleur_niveau = self.NIVEAUX.get(item["level"], (item["level"], "#abb2bf"))
                 recs_html += f"""
                 <tr>
-                  <td style="color:{couleur_niveau};font-weight:bold;white-space:nowrap;">{libelle}</td>
-                  <td>{item['category']}</td>
-                  <td><b>{item['title']}</b><br/>{item['description']}</td>
-                  <td>{item['action']}</td>
+                  <td style="color:{couleur_niveau};font-weight:bold;white-space:nowrap;">{escape(str(libelle))}</td>
+                  <td>{escape(str(item['category']))}</td>
+                  <td><b>{escape(str(item['title']))}</b><br/>{escape(str(item['description']))}</td>
+                  <td>{escape(str(item['action']))}</td>
                 </tr>"""
             if not r["recommendations"]:
                 recs_html = ('<tr><td colspan="4" style="color:#98c379;text-align:center;">'
@@ -2764,7 +2827,7 @@ class KAuditWindow(QDialog):
             partitions = hw["partitions"]
             partitions_str = ("aucune" if not partitions
                               else "<br/>".join(
-                                  f"{p['mountpoint']} : {p['percent_used']}% ({p['filesystem']})"
+                                  escape(f"{p['mountpoint']} : {p['percent_used']}% ({p['filesystem']})")
                                   for p in partitions))
             fw = sw["firewall"]
             firewall_str = ("aucun" if not fw["installed"]
@@ -2772,14 +2835,14 @@ class KAuditWindow(QDialog):
             detail = f"""
             <table>
               <tr><th>Élément</th><th>Valeur</th></tr>
-              <tr><td>Firmware</td><td>{hw['bios']['mode']} (Secure Boot : {secure_boot})</td></tr>
-              <tr><td>SMART disque</td><td>{hw['smart_status']}</td></tr>
-              <tr><td>RAM</td><td>{ram_str}</td></tr>
+              <tr><td>Firmware</td><td>{escape(str(hw['bios']['mode']))} (Secure Boot : {secure_boot})</td></tr>
+              <tr><td>SMART disque</td><td>{escape(str(hw['smart_status']))}</td></tr>
+              <tr><td>RAM</td><td>{escape(ram_str)}</td></tr>
               <tr><td>Partitions</td><td>{partitions_str}</td></tr>
-              <tr><td>Services en échec</td><td>{sw['failed_services']['count']}</td></tr>
-              <tr><td>Pare-feu</td><td>{firewall_str}</td></tr>
-              <tr><td>Connexion root via SSH</td><td>{sw['ssh']['permit_root_login']}</td></tr>
-              <tr><td>Comptes UID 0</td><td>{', '.join(sw['uid_zero']['root_users']) or 'aucun'}</td></tr>
+              <tr><td>Services en échec</td><td>{escape(str(sw['failed_services']['count']))}</td></tr>
+              <tr><td>Pare-feu</td><td>{escape(firewall_str)}</td></tr>
+              <tr><td>Connexion root via SSH</td><td>{escape(str(sw['ssh']['permit_root_login']))}</td></tr>
+              <tr><td>Comptes UID 0</td><td>{escape(', '.join(sw['uid_zero']['root_users'])) or 'aucun'}</td></tr>
               <tr><td>Ports en écoute</td><td>{len(sw['ports']['ports'])}</td></tr>
             </table>"""
 
@@ -2800,7 +2863,7 @@ class KAuditWindow(QDialog):
 </head>
 <body>
 <h1>Rapport d'audit KareDiag</h1>
-<p class="meta">Édité le {r['timestamp']} — Disque cible : {r['disque'] or 'aucun'}</p>
+<p class="meta">Édité le {escape(str(r['timestamp']))} — Disque cible : {escape(str(r['disque'] or 'aucun'))}</p>
 <p>Score de santé : <span class="score">{score}/100</span></p>
 <h2>Synthèse</h2>
 {detail}
@@ -3163,9 +3226,9 @@ class KAuditCompareWindow(QDialog):
                     html += f"""
                 <tr>
                   <td style="color:{couleur};white-space:nowrap;"><b>{motif}</b></td>
-                  <td>{rec['category']}</td>
-                  <td><b>{rec['title']}</b><br/>{rec['description']}</td>
-                  <td>{rec['action']}</td>
+                  <td>{escape(str(rec.get('category', '')))}</td>
+                  <td><b>{escape(str(rec.get('title', '')))}</b><br/>{escape(str(rec.get('description', '')))}</td>
+                  <td>{escape(str(rec.get('action', '')))}</td>
                 </tr>"""
                 return html
 
@@ -3191,8 +3254,8 @@ class KAuditCompareWindow(QDialog):
 <h1>Comparaison d'audits KareDiag</h1>
 <p class="meta">Éditée le {datetime.now().strftime('%Y-%m-%d %H:%M:%S')}</p>
 <p>
-  Audit A : {avant.get('date', '?')} — score <b>{score_a}/100</b><br/>
-  Audit B : {apres.get('date', '?')} — score <b>{score_b}/100</b><br/>
+  Audit A : {escape(str(avant.get('date', '?')))} — score <b>{score_a}/100</b><br/>
+  Audit B : {escape(str(apres.get('date', '?')))} — score <b>{score_b}/100</b><br/>
   Évolution : <span class="delta">{'+' if delta > 0 else ''}{delta} points</span>
 </p>
 <h2>Recommandations</h2>
@@ -4076,6 +4139,10 @@ class KRecuperationWindow(QDialog):
         self.process = None
         self.btn_photorec.setEnabled(True)
         self.btn_arreter.setEnabled(False)
+        dest = self.txt_dest.text().strip()
+        if dest:
+            for dossier_recup in sorted(glob.glob(os.path.join(dest, "recup") + "*")):
+                rendre_proprietaire(dossier_recup, log_fn=self.logg)
         if statut == QProcess.CrashExit:
             self.logg(f"{nom} : interrompu.")
             QMessageBox.warning(self, "Interrompu", f"{nom} a été interrompu.")
@@ -4508,6 +4575,8 @@ class KClonageWindow(QDialog):
         self.btn_lancer.setEnabled(True)
         self.btn_arreter.setEnabled(False)
         self.combo_mode.setEnabled(True)
+        if journal and os.path.exists(journal):
+            rendre_proprietaire(journal, log_fn=self.logg)
         if statut == QProcess.CrashExit:
             self.logg("Clonage interrompu.")
             QMessageBox.warning(
@@ -4794,6 +4863,10 @@ class KSauvetageWindow(QDialog):
         self.chk_systeme.setChecked(False)
         ly_fmt.addWidget(self.chk_systeme, (len(FAMILLES_FORMATS) + 1) // 2 + 2, 0, 1, 3)
 
+        self.chk_corbeilles = QCheckBox("Inclure les corbeilles (.Trash-1000, etc. : fichiers supprimés, parfois précieux)")
+        self.chk_corbeilles.setChecked(False)
+        ly_fmt.addWidget(self.chk_corbeilles, (len(FAMILLES_FORMATS) + 1) // 2 + 3, 0, 1, 3)
+
         layout.addWidget(groupe_fmt)
 
         # ---- Destination ----
@@ -5012,8 +5085,10 @@ class KSauvetageWindow(QDialog):
                 "Cliquez sur « Monter en lecture seule » (recommandé pour un disque fatigué).")
             return
         self.racine_recherche = racine
-        args = construire_args_recherche(racine, extensions,
-                                         exclure_systeme=not self.chk_systeme.isChecked())
+        args = construire_args_recherche(
+            racine, extensions,
+            exclure_systeme=not self.chk_systeme.isChecked(),
+            exclure_corbeilles=not self.chk_corbeilles.isChecked())
         if not args:
             return
         self.logg("---")
