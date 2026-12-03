@@ -22,7 +22,7 @@ from PyQt5.QtGui import (QColor, QBrush, QIcon, QPixmap, QPainter, QPen,
                          QFont, QPainterPath)
 
 NOM_APPLICATION = "KareDiag"
-VERSION_APPLICATION = "8.6.2"
+VERSION_APPLICATION = "8.6.3"
 
 
 # ============================================================
@@ -121,7 +121,8 @@ class RapportWindow(QDialog):
     def sauvegarder_fichier(self):
         try:
             chemin = os.path.join(
-                bureau_utilisateur(), "rapport_karediag_smart.txt"
+                bureau_utilisateur(),
+                f"rapport_karediag_smart_{datetime.now().strftime('%Y%m%d_%H%M%S')}.txt"
             )
             with open(chemin, "w", encoding="utf-8") as f:
                 f.write(self.contenu)
@@ -693,7 +694,7 @@ class KJournalWindow(QDialog):
         self.btn_pause.setText("⏸ Pause")
         self.btn_pause.setEnabled(True)
         self.btn_suivi.setText("■ Arrêter le suivi")
-        self.log(f"[i] Suivi démarré ({args[2:]}) : les nouvelles entrées s'affichent ici.",
+        self.log(f"[i] Suivi démarré ({' '.join(args[1:])}) : les nouvelles entrées s'affichent ici.",
                  QColor("#e5c07b"))
 
     def arreter_suivi(self):
@@ -2225,12 +2226,16 @@ FAMILLES_FORMATS = [
 ]
 
 # Dossiers système exclus de la recherche (insensible à la casse).
+# Les corbeilles (.trash* : .Trash, .Trash-1000, .Trashes... et tout
+# dossier « trash ») sont exclues : elles contiennent des fichiers que
+# l'utilisateur a volontairement supprimés.
 DOSSIERS_SYSTEME_EXCLUS = {
     "windows", "program files", "program files (x86)", "programdata",
     "$recycle.bin", "system volume information", "appdata",
     "proc", "sys", "dev", "run", "var", "usr", "bin", "sbin",
     "lib", "lib32", "lib64", "libx32", "boot", "etc", "opt",
     "snap", "flatpak", "tmp", ".snapshots",
+    ".trash*", "trash",
 }
 
 POINT_MONTAGE_SAUVETAGE = "/mnt/karediag_sauvetage"
@@ -2282,7 +2287,7 @@ def nom_destination_unique(chemin):
 
 
 def taille_humaine(nb_octets):
-    """Taille lisible : 512110 -> '512.1 Mo', 2147483648 -> '2.0 Go'."""
+    """Taille lisible : 512110 -> '500.1 Ko', 2147483648 -> '2.0 Go'."""
     if nb_octets is None:
         return "?"
     nb = float(nb_octets)
@@ -4016,19 +4021,39 @@ class KRecuperationWindow(QDialog):
                 "Installez le paquet requis :\n\nsudo apt install testdisk"
             )
             return
+        cible_sh = shlex.quote(cible)
+        script = (
+            f"pkexec testdisk {cible_sh}\n"
+            "code=$?\n"
+            "if [ $code -eq 126 ] || [ $code -eq 127 ]; then\n"
+            "    echo \"\"\n"
+            "    echo \"Authentification PolicyKit refusée ou annulée.\"\n"
+            "    printf 'Relancer TestDisk SANS privilèges (analyse seule, aucune "
+            "écriture possible) ? [o/N] '\n"
+            "    read -r reponse\n"
+            f"    case \"$reponse\" in o|O|oui|Oui) testdisk {cible_sh} ;; esac\n"
+            "fi\n"
+            "echo \"\"\n"
+            "echo \"Appuyez sur Entrée pour fermer ce terminal.\"\n"
+            "read -r _\n"
+        )
         candidats = [
-            ["x-terminal-emulator", "-e", "testdisk", cible],
-            ["konsole", "-e", "testdisk", cible],
-            ["gnome-terminal", "--", "testdisk", cible],
-            ["xfce4-terminal", "-e", "testdisk", cible],
-            ["qterminal", "-e", "testdisk", cible],
-            ["xterm", "-e", "testdisk", cible],
+            ["x-terminal-emulator", "-e", "sh", "-c", script],
+            ["konsole", "-e", "sh", "-c", script],
+            ["gnome-terminal", "--", "sh", "-c", script],
+            ["xfce4-terminal", "-e", "sh", "-c", script],
+            ["qterminal", "-e", "sh", "-c", script],
+            ["xterm", "-e", "sh", "-c", script],
         ]
         for cmd in candidats:
             if shutil.which(cmd[0]):
                 try:
                     subprocess.Popen(cmd, start_new_session=True)
-                    self.logg(f"TestDisk lancé dans {cmd[0]} sur {cible}.")
+                    self.logg(f"TestDisk lancé avec privilèges (pkexec) dans {cmd[0]} sur {cible}.")
+                    self.logg("Le mot de passe est demandé dans une fenêtre graphique "
+                              "PolicyKit (pas dans le terminal). Si vous le refusez, le "
+                              "terminal proposera de relancer TestDisk sans privilèges "
+                              "(analyse seule, aucune écriture possible).")
                     return
                 except Exception:
                     continue
@@ -4356,10 +4381,12 @@ class KClonageWindow(QDialog):
                 QMessageBox.critical(self, "Destination invalide", f"Le dossier {dossier} n'existe pas.")
                 return
 
+        parent_src = disque_parent(src)
+        parent_dst = disque_parent(dst)
         if (src == dst
-                or disque_parent(src) == dst
-                or disque_parent(dst) == src
-                or disque_parent(src) == disque_parent(dst)):
+                or parent_src == dst
+                or parent_dst == src
+                or (parent_src and parent_dst and parent_src == parent_dst)):
             QMessageBox.critical(
                 self, "Collision interdite",
                 "Source et destination sont sur le même disque.\n"
@@ -4367,12 +4394,13 @@ class KClonageWindow(QDialog):
             )
             return
 
+        tailles = {b["nom"]: b["taille"] for b in self.blocs if isinstance(b["taille"], int)}
+        if type_src == "fichier":
+            taille_src = os.path.getsize(src)
+        else:
+            taille_src = tailles.get(src)
+
         if type_dst != "fichier":
-            tailles = {b["nom"]: b["taille"] for b in self.blocs if isinstance(b["taille"], int)}
-            if type_src == "fichier":
-                taille_src = os.path.getsize(src)
-            else:
-                taille_src = tailles.get(src)
             taille_dst = tailles.get(dst)
             if taille_src is None:
                 QMessageBox.critical(
@@ -4408,6 +4436,21 @@ class KClonageWindow(QDialog):
                     + "\n\nClonage annulé."
                 )
                 return
+        else:
+            dossier = os.path.dirname(dst) or "."
+            if taille_src is not None:
+                try:
+                    libre = shutil.disk_usage(dossier).free
+                    if libre < taille_src:
+                        QMessageBox.critical(
+                            self, "Espace insuffisant",
+                            f"L'espace libre de {dossier} ({libre / 1024**3:.2f} Go) est "
+                            f"insuffisant pour une image de {taille_src / 1024**3:.2f} Go.\n"
+                            "Choisissez une destination avec plus d'espace."
+                        )
+                        return
+                except OSError:
+                    pass
 
         confirmation = QMessageBox.question(
             self, "Confirmation critique",
@@ -4418,6 +4461,26 @@ class KClonageWindow(QDialog):
         )
         if confirmation != QMessageBox.Yes:
             return
+
+        if type_dst == "fichier" and os.path.exists(dst):
+            reponse_image = QMessageBox.question(
+                self, "Image existante",
+                f"Le fichier {dst} existe déjà.\n"
+                "ddrescue ne vide pas un fichier existant : des restes d'un "
+                "ancien clonage demeureraient à la fin de l'image et la "
+                "corrompraient.\n\nLe supprimer pour repartir d'une image neuve ?",
+                QMessageBox.Yes | QMessageBox.No, QMessageBox.No
+            )
+            if reponse_image != QMessageBox.Yes:
+                return
+            try:
+                os.remove(dst)
+            except OSError as e:
+                QMessageBox.critical(
+                    self, "Suppression impossible",
+                    f"Impossible de supprimer {dst} :\n{e}"
+                )
+                return
 
         journal = os.path.expanduser(
             f"~/karediag_ddrescue_{datetime.now().strftime('%Y%m%d_%H%M%S')}.log"
@@ -5293,7 +5356,8 @@ class KDiskApp(QMainWindow):
         self.group_zone3 = QGroupBox(" Zone 3 : Récupération de données ")
         layout_zone3 = QHBoxLayout()
 
-        lbl_krec = QLabel("Fichiers effacés (PhotoRec) et partitions perdues (TestDisk). Destination : toujours sur un autre disque.")
+        lbl_krec = QLabel("Fichiers effacés (PhotoRec) et partitions perdues (TestDisk). Destination : toujours sur un autre disque. "
+                          "TestDisk s'ouvre dans un terminal : le mot de passe est demandé dans une fenêtre graphique PolicyKit, pas dans le terminal.")
         self.btn_open_krec = QPushButton("Ouvrir la récupération de données")
         self.btn_open_krec.clicked.connect(self.ouvrir_krec)
 
@@ -5375,12 +5439,12 @@ class KDiskApp(QMainWindow):
         self.group_zone6 = QGroupBox(" Zone 6 : Parcage des têtes HDD ")
         layout_zone6 = QHBoxLayout()
 
-        self.btn_read_park = QPushButton("Lecture réglage")
+        self.btn_read_park = QPushButton("État du disque")
         self.btn_read_park.clicked.connect(self.lire_reglage_parcage)
 
         self.txt_park_status = QLineEdit()
         self.txt_park_status.setReadOnly(True)
-        self.txt_park_status.setPlaceholderText("État actuel (APM)...")
+        self.txt_park_status.setPlaceholderText("État du disque (actif / têtes parquées)...")
 
         self.combo_park = QComboBox()
         self.combo_park.addItems(["Jamais", "300 secondes", "500 secondes"])
@@ -5743,23 +5807,8 @@ class KDiskApp(QMainWindow):
     def extraire_chemin_disque(self):
         return self.combo_disks.currentData()
 
-    def contient_systeme(self, disque):
-        cible = os.path.basename(disque)
-        try:
-            res = subprocess.run(
-                ["lsblk", "-r", "-no", "PKNAME,MOUNTPOINT"],
-                capture_output=True, text=True
-            )
-            for ligne in res.stdout.splitlines():
-                parts = ligne.split()
-                if len(parts) == 2 and parts[1] == "/" and parts[0] == cible:
-                    return True
-        except Exception:
-            pass
-        return False
-
     def verifier_cible_destructive(self, disque):
-        if self.contient_systeme(disque):
+        if device_contient_systeme(disque):
             QMessageBox.critical(
                 self, "Opération interdite",
                 f"{disque} contient le système d'exploitation actif.\n"
@@ -5805,9 +5854,11 @@ class KDiskApp(QMainWindow):
                 self.lbl_warning_format.setText("Suppression en cours...")
                 QApplication.processEvents()
                 subprocess.run(["udevadm", "settle"], capture_output=True, text=True, timeout=30)
+                disque_sh = shlex.quote(disque)
                 cmd = prefixe_privilege() + [
                     "bash", "-c",
-                    f"wipefs -a {disque} && wipefs -a {disque}?* 2>/dev/null; partprobe {disque}"
+                    f"wipefs -a {disque_sh} && wipefs -a {disque_sh}?* 2>/dev/null; "
+                    f"partprobe {disque_sh}"
                 ]
                 result = subprocess.run(cmd, capture_output=True, text=True)
                 if result.returncode == 0:
@@ -6143,13 +6194,21 @@ Date / Contexte : Analyse Kaisen Linux - KareDiag
             return
 
         try:
-            cmd = prefixe_privilege() + ["hdparm", "-B", disque]
+            cmd = prefixe_privilege() + ["hdparm", "-C", disque]
             res = subprocess.run(cmd, capture_output=True, text=True)
-
-            if res.returncode != 0 or "APM" not in res.stdout:
-                self.txt_park_status.setText("Fonction non supportée (SSD / NVMe / Non géré)")
-            else:
-                self.txt_park_status.setText(res.stdout.strip())
+            correspondance = re.search(r"drive state is:\s*(.+)", res.stdout)
+            if res.returncode != 0 or not correspondance:
+                self.txt_park_status.setText("État indisponible (SSD / NVMe / Non géré)")
+                return
+            etat = correspondance.group(1).strip().lower()
+            libelles = {
+                "active/idle": "Actif — têtes en vol",
+                "standby": "En veille — têtes parquées",
+                "sleeping": "En sommeil — têtes parquées",
+                "unknown": "État inconnu (le disque ne répond pas)",
+            }
+            libelle = libelles.get(etat, etat)
+            self.txt_park_status.setText(f"État du disque : {libelle}")
         except Exception:
             self.txt_park_status.setText("Erreur de lecture")
 

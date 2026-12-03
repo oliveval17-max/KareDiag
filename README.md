@@ -1,6 +1,6 @@
 # 🩺 KareDiag
 
-**KareDiag V-8.6.2** — Logiciel de maintenance, de diagnostic et de sauvetage de disques pour Linux, en un seul fichier Python (`karediag.py`), interface 100 % française à thème sombre.
+**KareDiag V-8.6.3** — Logiciel de maintenance, de diagnostic et de sauvetage de disques pour Linux, en un seul fichier Python (`karediag.py`), interface 100 % française à thème sombre.
 
 *Conception : oliveval17-max avec Mistral Vibe Code — optimisé pour Kaisen Linux 🇫🇷*
 
@@ -23,7 +23,7 @@ Certaines zones sont **destructrices par nature** : le clonage (Zone 4) **écras
 | 3 | Récupération de données | à la demande | Fichiers effacés (PhotoRec) et partitions perdues (TestDisk), destination toujours sur un autre disque |
 | 4 | Clonage disques/partitions | à la demande | Disque→disque, disque→image, image→disque, partition→partition (ddrescue), avec **empreinte SHA-256** calculée/vérifiée automatiquement après clonage |
 | 5 | Tests et formatage | 🔒 | Lecture et tests SMART (rapide, étendu, rapports rédigés) + dépannage avancé : réparation (fsck), test de surface, SSD/NVMe, formatage |
-| 6 | Parcage des têtes HDD | 🔒 | Lecture et réglage du niveau APM pour les disques mécaniques |
+| 6 | Parcage des têtes HDD | 🔒 | Lecture de l'état du disque (têtes en vol ou parquées, via `hdparm -C`) et réglage du délai de parcage (jamais / 300 s / 500 s) pour les disques mécaniques |
 | 7 | Partitionnement et formatage | 🔒 | Partitionnement et formatage cible (système de fichiers choisi dans la fenêtre déroulante) |
 | 8 | Tests des périphériques | non | Bus USB, réseau, périphériques d'entrée |
 | 9 | Audit global machine | à la demande | Score de santé /100, recommandations de sécurité, export HTML, historique |
@@ -66,7 +66,7 @@ Construisez puis installez le paquet (voir [deb/README.md](deb/README.md)) :
 
 ```bash
 ./deb/construire_deb.sh
-sudo apt install ./karediag_8.6.2_all.deb
+sudo apt install ./karediag_8.6.3_all.deb
 ```
 
 Le paquet installe tout au niveau système (`/usr/bin/karediag`, icône et lanceur partagés).
@@ -124,7 +124,7 @@ Rechargez KareDiag : la Zone 15 remonte températures, ventilateurs et tensions.
 
 ## 🛠️ Développement
 
-- **Un seul fichier** : `karediag.py` (~5 500 lignes, PyQt5, aucune dépendance Python externe).
+- **Un seul fichier** : `karediag.py` (~6 400 lignes, PyQt5, aucune dépendance Python externe).
 - Chaque zone est une classe `QDialog` dédiée (`KRcupWindow`, `KClonageWindow`, `KCapteursWindow`, …) ouverte depuis la fenêtre principale.
 - L'**icône et le drapeau sont dessinés en pur code** (QPainter, aucun fichier binaire embarqué) ; l'icône reproduit fidèlement le SVG de conception (écran sombre, « K » cyan, pastille verte).
 - Les privilèges : élévation unique au lancement (`elever_application` via pkexec) ou authentification à la demande (Zone 1) ; en mode élevé, l'installation du lanceur vise l'utilisateur d'origine (`PKEXEC_UID`).
@@ -139,4 +139,4 @@ Rechargez KareDiag : la Zone 15 remonte températures, ventilateurs et tensions.
 
 ## ✒️ Crédits
 
-KareDiag — **oliveval17-max avec Mistral Vibe Code** : KareDiag V-8.6.2 optimisé pour Kaisen Linux 🇫🇷
+KareDiag — **oliveval17-max avec Mistral Vibe Code** : KareDiag V-8.6.3 optimisé pour Kaisen Linux 🇫🇷
