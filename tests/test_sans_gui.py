@@ -7,6 +7,7 @@ module par AST, car karediag.py importe PyQt5 en tête).
 
 import ast
 import os
+import pwd
 import py_compile
 import re
 import subprocess
@@ -102,7 +103,8 @@ class TestRechercheSauvetage(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.kd = EnvironnementKareDiag()
-        for nom in ("DOSSIERS_SYSTEME_EXCLUS", "construire_args_recherche",
+        for nom in ("DOSSIERS_SYSTEME_EXCLUS", "CORBEILLES_EXCLUES",
+                    "construire_args_recherche",
                     "planifier_copies", "cibles_montables"):
             cls.kd.charger(nom)
 
@@ -129,12 +131,37 @@ class TestRechercheSauvetage(unittest.TestCase):
 
     def test_find_sans_exclusion_garde_tout(self):
         f = self.kd.env["construire_args_recherche"]
-        args = f(self.d, [".jpg"], exclure_systeme=False)
+        args = f(self.d, [".jpg"], exclure_systeme=False,
+                 exclure_corbeilles=False)
         r = subprocess.run(args, capture_output=True, text=True, check=True)
         trouves = sorted(
             os.path.relpath(l, self.d) for l in r.stdout.splitlines())
         self.assertIn(".Trash-1000/corbeille.jpg", trouves)
         self.assertIn("proc/fantome.jpg", trouves)
+
+    def test_find_sans_dossiers_systeme_exclut_quand_meme_corbeilles(self):
+        f = self.kd.env["construire_args_recherche"]
+        args = f(self.d, [".jpg"], exclure_systeme=False)
+        r = subprocess.run(args, capture_output=True, text=True, check=True)
+        trouves = sorted(
+            os.path.relpath(l, self.d) for l in r.stdout.splitlines())
+        self.assertIn("proc/fantome.jpg", trouves)
+        self.assertNotIn(".Trash-1000/corbeille.jpg", trouves)
+
+    def test_find_inclut_les_corbeilles_si_demande(self):
+        f = self.kd.env["construire_args_recherche"]
+        args = f(self.d, [".jpg", ".pdf"], exclure_corbeilles=False)
+        r = subprocess.run(args, capture_output=True, text=True, check=True)
+        trouves = sorted(
+            os.path.relpath(l, self.d) for l in r.stdout.splitlines())
+        self.assertIn(".Trash-1000/corbeille.jpg", trouves)
+        self.assertNotIn("proc/fantome.jpg", trouves)
+
+    def test_corbeilles_separees_des_dossiers_systeme(self):
+        systeme = self.kd.env["DOSSIERS_SYSTEME_EXCLUS"]
+        corbeilles = self.kd.env["CORBEILLES_EXCLUES"]
+        self.assertEqual(corbeilles, {".trash*", "trash"})
+        self.assertFalse(systeme & corbeilles)
 
     def test_find_vide_sur_arguments_insuffisants(self):
         f = self.kd.env["construire_args_recherche"]
@@ -167,6 +194,56 @@ class TestRechercheSauvetage(unittest.TestCase):
         ]
         cibles = [b["nom"] for b in f(blocs)]
         self.assertEqual(cibles, ["/dev/sdb1", "/dev/sdc"])
+
+
+class TestProprietaireOriginal(unittest.TestCase):
+    """Identification de l'utilisateur d'origine (chown des sorties)."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.kd = EnvironnementKareDiag()
+        cls.kd.charger("uid_proprietaire_original")
+        cls.kd.env["pwd"] = pwd
+
+    def test_pkexec_uid_reconnu(self):
+        f = self.kd.env["uid_proprietaire_original"]
+        sauves = {v: os.environ.get(v) for v in ("PKEXEC_UID", "SUDO_UID")}
+        try:
+            os.environ["PKEXEC_UID"] = str(os.getuid())
+            attendu = (os.getuid(), pwd.getpwuid(os.getuid()).pw_gid)
+            self.assertEqual(f(), attendu)
+        finally:
+            for v, ancien in sauves.items():
+                if ancien is None:
+                    os.environ.pop(v, None)
+                else:
+                    os.environ[v] = ancien
+
+    def test_valeur_non_numerique_rejetee(self):
+        f = self.kd.env["uid_proprietaire_original"]
+        sauves = {v: os.environ.get(v) for v in ("PKEXEC_UID", "SUDO_UID")}
+        try:
+            os.environ["PKEXEC_UID"] = "pas_un_nombre"
+            os.environ.pop("SUDO_UID", None)
+            self.assertIsNone(f())
+        finally:
+            for v, ancien in sauves.items():
+                if ancien is None:
+                    os.environ.pop(v, None)
+                else:
+                    os.environ[v] = ancien
+
+    def test_absent_renvoie_none(self):
+        f = self.kd.env["uid_proprietaire_original"]
+        sauves = {v: os.environ.get(v) for v in ("PKEXEC_UID", "SUDO_UID")}
+        try:
+            for v in sauves:
+                os.environ.pop(v, None)
+            self.assertIsNone(f())
+        finally:
+            for v, ancien in sauves.items():
+                if ancien is not None:
+                    os.environ[v] = ancien
 
 
 class TestSensors3Conf(unittest.TestCase):
