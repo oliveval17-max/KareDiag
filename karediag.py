@@ -4017,19 +4017,37 @@ class KRecuperationWindow(QDialog):
                 "Installez le paquet requis :\n\nsudo apt install testdisk"
             )
             return
+        cible_sh = shlex.quote(cible)
+        script = (
+            f"pkexec testdisk {cible_sh}\n"
+            "code=$?\n"
+            "if [ $code -eq 126 ] || [ $code -eq 127 ]; then\n"
+            "    echo \"\"\n"
+            "    echo \"Authentification PolicyKit refusée ou annulée.\"\n"
+            "    printf 'Relancer TestDisk SANS privilèges (analyse seule, aucune "
+            "écriture possible) ? [o/N] '\n"
+            "    read -r reponse\n"
+            f"    case \"$reponse\" in o|O|oui|Oui) testdisk {cible_sh} ;; esac\n"
+            "fi\n"
+            "echo \"\"\n"
+            "echo \"Appuyez sur Entrée pour fermer ce terminal.\"\n"
+            "read -r _\n"
+        )
         candidats = [
-            ["x-terminal-emulator", "-e", "testdisk", cible],
-            ["konsole", "-e", "testdisk", cible],
-            ["gnome-terminal", "--", "testdisk", cible],
-            ["xfce4-terminal", "-e", "testdisk", cible],
-            ["qterminal", "-e", "testdisk", cible],
-            ["xterm", "-e", "testdisk", cible],
+            ["x-terminal-emulator", "-e", "sh", "-c", script],
+            ["konsole", "-e", "sh", "-c", script],
+            ["gnome-terminal", "--", "sh", "-c", script],
+            ["xfce4-terminal", "-e", "sh", "-c", script],
+            ["qterminal", "-e", "sh", "-c", script],
+            ["xterm", "-e", "sh", "-c", script],
         ]
         for cmd in candidats:
             if shutil.which(cmd[0]):
                 try:
                     subprocess.Popen(cmd, start_new_session=True)
-                    self.logg(f"TestDisk lancé dans {cmd[0]} sur {cible}.")
+                    self.logg(f"TestDisk lancé avec privilèges (pkexec) dans {cmd[0]} sur {cible}.")
+                    self.logg("Si l'authentification est refusée, le terminal proposera "
+                              "de relancer TestDisk sans privilèges (analyse seule).")
                     return
                 except Exception:
                     continue
@@ -5414,12 +5432,12 @@ class KDiskApp(QMainWindow):
         self.group_zone6 = QGroupBox(" Zone 6 : Parcage des têtes HDD ")
         layout_zone6 = QHBoxLayout()
 
-        self.btn_read_park = QPushButton("Lecture réglage")
+        self.btn_read_park = QPushButton("État du disque")
         self.btn_read_park.clicked.connect(self.lire_reglage_parcage)
 
         self.txt_park_status = QLineEdit()
         self.txt_park_status.setReadOnly(True)
-        self.txt_park_status.setPlaceholderText("État actuel (APM)...")
+        self.txt_park_status.setPlaceholderText("État du disque (actif / têtes parquées)...")
 
         self.combo_park = QComboBox()
         self.combo_park.addItems(["Jamais", "300 secondes", "500 secondes"])
@@ -6169,13 +6187,21 @@ Date / Contexte : Analyse Kaisen Linux - KareDiag
             return
 
         try:
-            cmd = prefixe_privilege() + ["hdparm", "-B", disque]
+            cmd = prefixe_privilege() + ["hdparm", "-C", disque]
             res = subprocess.run(cmd, capture_output=True, text=True)
-
-            if res.returncode != 0 or "APM" not in res.stdout:
-                self.txt_park_status.setText("Fonction non supportée (SSD / NVMe / Non géré)")
-            else:
-                self.txt_park_status.setText(res.stdout.strip())
+            correspondance = re.search(r"drive state is:\s*(.+)", res.stdout)
+            if res.returncode != 0 or not correspondance:
+                self.txt_park_status.setText("État indisponible (SSD / NVMe / Non géré)")
+                return
+            etat = correspondance.group(1).strip().lower()
+            libelles = {
+                "active/idle": "Actif — têtes en vol",
+                "standby": "En veille — têtes parquées",
+                "sleeping": "En sommeil — têtes parquées",
+                "unknown": "État inconnu (le disque ne répond pas)",
+            }
+            libelle = libelles.get(etat, etat)
+            self.txt_park_status.setText(f"État du disque : {libelle}")
         except Exception:
             self.txt_park_status.setText("Erreur de lecture")
 

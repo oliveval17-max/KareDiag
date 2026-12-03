@@ -23,7 +23,7 @@ Certaines zones sont **destructrices par nature** : le clonage (Zone 4) **écras
 | 3 | Récupération de données | à la demande | Fichiers effacés (PhotoRec) et partitions perdues (TestDisk), destination toujours sur un autre disque |
 | 4 | Clonage disques/partitions | à la demande | Disque→disque, disque→image, image→disque, partition→partition (ddrescue), avec **empreinte SHA-256** calculée/vérifiée automatiquement après clonage |
 | 5 | Tests et formatage | 🔒 | Lecture et tests SMART (rapide, étendu, rapports rédigés) + dépannage avancé : réparation (fsck), test de surface, SSD/NVMe, formatage |
-| 6 | Parcage des têtes HDD | 🔒 | Lecture et réglage du niveau APM pour les disques mécaniques |
+| 6 | Parcage des têtes HDD | 🔒 | Lecture de l'état du disque (têtes en vol ou parquées, via `hdparm -C`) et réglage du délai de parcage (jamais / 300 s / 500 s) pour les disques mécaniques |
 | 7 | Partitionnement et formatage | 🔒 | Partitionnement et formatage cible (système de fichiers choisi dans la fenêtre déroulante) |
 | 8 | Tests des périphériques | non | Bus USB, réseau, périphériques d'entrée |
 | 9 | Audit global machine | à la demande | Score de santé /100, recommandations de sécurité, export HTML, historique |
