@@ -12,6 +12,7 @@ import py_compile
 import re
 import subprocess
 import tempfile
+import time
 import unittest
 
 RACINE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -244,6 +245,40 @@ class TestProprietaireOriginal(unittest.TestCase):
             for v, ancien in sauves.items():
                 if ancien is not None:
                     os.environ[v] = ancien
+
+
+class TestDossierCreeParDialogue(unittest.TestCase):
+    """Détection des dossiers créés par le dialogue « Parcourir » (chown)."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.kd = EnvironnementKareDiag()
+        cls.kd.charger("dossier_cree_par_dialogue")
+
+    def setUp(self):
+        self.d = tempfile.mkdtemp()
+
+    def tearDown(self):
+        subprocess.run(["rm", "-rf", self.d], check=True)
+
+    def test_dossier_apparu_pendant_le_dialogue(self):
+        f = self.kd.env["dossier_cree_par_dialogue"]
+        instant_avant = time.time()
+        nouveau = os.path.join(self.d, "nouveau")
+        os.makedirs(nouveau)
+        self.assertTrue(f(nouveau, instant_avant))
+        self.assertTrue(f(nouveau, 0))
+
+    def test_dossier_preexistant_non_signale(self):
+        f = self.kd.env["dossier_cree_par_dialogue"]
+        self.assertFalse(f(self.d, time.time() + 3600))
+
+    def test_fichier_et_chemin_absent_rejetes(self):
+        f = self.kd.env["dossier_cree_par_dialogue"]
+        fichier = os.path.join(self.d, "fichier.txt")
+        open(fichier, "w").close()
+        self.assertFalse(f(fichier, 0))
+        self.assertFalse(f(os.path.join(self.d, "absent"), 0))
 
 
 class TestSensors3Conf(unittest.TestCase):

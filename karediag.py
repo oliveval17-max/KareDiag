@@ -9,6 +9,7 @@ import shutil
 import glob
 import getpass
 import pwd
+import time
 from datetime import datetime
 from html import escape
 from PyQt5.QtWidgets import (
@@ -23,7 +24,7 @@ from PyQt5.QtGui import (QColor, QBrush, QIcon, QPixmap, QPainter, QPen,
                          QFont, QPainterPath)
 
 NOM_APPLICATION = "KareDiag"
-VERSION_APPLICATION = "8.6.4"
+VERSION_APPLICATION = "8.6.5"
 
 
 # ============================================================
@@ -58,13 +59,16 @@ def uid_proprietaire_original():
 
 
 def rendre_proprietaire(chemin, log_fn=None):
-    """Rend un fichier ou dossier (récursif) à l'utilisateur d'origine.
+    """Rend un fichier, un dossier (récursif) ou une liste de chemins à
+    l'utilisateur d'origine.
 
-    PhotoRec et ddrescue tournent en root : leurs sorties (dossiers
-    recup.X, journal ddrescue) lui appartiennent sinon, et l'utilisateur
-    ne peut ni les lire ni les déplacer. Sans effet si KareDiag ne tourne
-    pas élevé ou si l'utilisateur d'origine est introuvable ; les échecs
-    sont seulement journalisés (l'opération reste réussie).
+    KareDiag et les outils qu'il lance tournent en root : tout ce qu'ils
+    créent dans l'espace de l'utilisateur (sorties PhotoRec, journal
+    ddrescue, images clonées, copies du sauvetage, exports divers) lui
+    appartiendrait sinon, et il ne pourrait ni les lire, ni les déplacer,
+    ni les supprimer. Sans effet si KareDiag ne tourne pas élevé ou si
+    l'utilisateur d'origine est introuvable ; les échecs sont seulement
+    journalisés (l'opération reste réussie).
     """
     if not est_root():
         return
@@ -75,7 +79,8 @@ def rendre_proprietaire(chemin, log_fn=None):
                    "fichiers laissés en propriété de root.")
         return
     uid, gid = cible
-    args = ["chown", "-R", f"{uid}:{gid}", "--", chemin]
+    chemins = [chemin] if isinstance(chemin, str) else list(chemin)
+    args = ["chown", "-R", f"{uid}:{gid}", "--"] + chemins
     try:
         resultat = subprocess.run(args, capture_output=True, text=True)
         if resultat.returncode == 0:
@@ -87,6 +92,33 @@ def rendre_proprietaire(chemin, log_fn=None):
     except OSError as e:
         if log_fn:
             log_fn(f"chown impossible : {e}")
+
+
+def dossier_cree_par_dialogue(chemin, instant_avant):
+    """True si chemin est un dossier apparu depuis instant_avant — signature
+    typique d'un dossier créé par le dialogue de sélection pendant qu'il
+    était ouvert. Marge de 2 s pour la granularité des horodatages du
+    système de fichiers ; un faux positif est sans conséquence (rendre à
+    l'utilisateur un dossier qui lui appartient déjà)."""
+    try:
+        return os.path.isdir(chemin) and os.stat(chemin).st_ctime >= instant_avant - 2
+    except OSError:
+        return False
+
+
+def choisir_dossier(parent, titre, dossier_initial, log_fn=None):
+    """Ouvre un dialogue de choix de dossier et renvoie le chemin choisi.
+
+    KareDiag tournant en root, un dossier créé depuis le dialogue lui
+    appartiendrait : si le dossier choisi est apparu pendant le dialogue,
+    il est rendu à l'utilisateur d'origine. Les dossiers préexistants ne
+    sont jamais touchés.
+    """
+    instant_avant = time.time()
+    dossier = QFileDialog.getExistingDirectory(parent, titre, dossier_initial)
+    if dossier and dossier_cree_par_dialogue(dossier, instant_avant):
+        rendre_proprietaire(dossier, log_fn=log_fn)
+    return dossier
 
 
 def elever_application():
@@ -176,6 +208,7 @@ class RapportWindow(QDialog):
             )
             with open(chemin, "w", encoding="utf-8") as f:
                 f.write(self.contenu)
+            rendre_proprietaire(chemin)
             QMessageBox.information(self, "Succès", f"Rapport enregistré sur le bureau :\n{chemin}")
         except Exception as e:
             QMessageBox.critical(self, "Erreur", f"Impossible d'enregistrer :\n{e}")
@@ -820,6 +853,7 @@ class KJournalWindow(QDialog):
         try:
             with open(chemin, "w", encoding="utf-8") as f:
                 f.write(self.log_text.toPlainText())
+            rendre_proprietaire(chemin)
             QMessageBox.information(self, "Journal exporté",
                                     f"Le journal a été enregistré ici :\n{chemin}")
         except Exception as e:
@@ -1825,6 +1859,7 @@ class KCapteursWindow(QDialog):
                         item = self.table_capteurs.item(r, c)
                         valeurs.append(item.text() if item else "")
                     f.write(";".join(valeurs) + "\n")
+            rendre_proprietaire(chemin)
             QMessageBox.information(self, "Export réalisé",
                                     f"Les données ont été enregistrées ici :\n{chemin}")
         except Exception as e:
@@ -2881,6 +2916,7 @@ class KAuditWindow(QDialog):
             )
             with open(chemin, "w", encoding="utf-8") as f:
                 f.write(html)
+            rendre_proprietaire(chemin)
             QMessageBox.information(
                 self, "Rapport exporté",
                 f"Le rapport HTML a été enregistré ici :\n{chemin}"
@@ -3273,6 +3309,7 @@ class KAuditCompareWindow(QDialog):
             )
             with open(chemin, "w", encoding="utf-8") as f:
                 f.write(html)
+            rendre_proprietaire(chemin)
             QMessageBox.information(
                 self, "Comparaison exportée",
                 f"Le rapport HTML a été enregistré ici :\n{chemin}"
@@ -4001,10 +4038,10 @@ class KRecuperationWindow(QDialog):
                     break
 
     def choisir_destination(self):
-        dossier = QFileDialog.getExistingDirectory(
+        dossier = choisir_dossier(
             self, "Dossier de récupération",
-            self.txt_dest.text().strip() or os.path.expanduser("~")
-        )
+            self.txt_dest.text().strip() or os.path.expanduser("~"),
+            log_fn=self.logg)
         if dossier:
             self.txt_dest.setText(dossier)
 
@@ -4582,7 +4619,8 @@ class KClonageWindow(QDialog):
         self.process = QProcess(self)
         self.process.setProcessChannelMode(QProcess.MergedChannels)
         self.process.readyReadStandardOutput.connect(self.lire_sortie)
-        self.process.finished.connect(lambda code, statut: self.clonage_termine(code, statut, journal))
+        chemin_image = dst if type_dst == "fichier" else None
+        self.process.finished.connect(lambda code, statut: self.clonage_termine(code, statut, journal, chemin_image))
         self.process.errorOccurred.connect(self.erreur_processus)
         self.process.start(args[0], args[1:])
         self.btn_lancer.setEnabled(False)
@@ -4590,13 +4628,15 @@ class KClonageWindow(QDialog):
         self.combo_mode.setEnabled(False)
         self.logg("Clonage en cours (progression affichée ci-dessous)...")
 
-    def clonage_termine(self, code, statut, journal):
+    def clonage_termine(self, code, statut, journal, chemin_image=None):
         self.process = None
         self.btn_lancer.setEnabled(True)
         self.btn_arreter.setEnabled(False)
         self.combo_mode.setEnabled(True)
         if journal and os.path.exists(journal):
             rendre_proprietaire(journal, log_fn=self.logg)
+        if chemin_image and os.path.isfile(chemin_image):
+            rendre_proprietaire(chemin_image, log_fn=self.logg)
         if statut == QProcess.CrashExit:
             self.logg("Clonage interrompu.")
             QMessageBox.warning(
@@ -4722,6 +4762,7 @@ class KClonageWindow(QDialog):
                     "Empreinte calculée :\n" + empreinte
                     + "\n\n(enregistrement impossible à côté de l'image)")
                 return
+            rendre_proprietaire(fichier, log_fn=self.logg)
             self.logg(f"Empreinte SHA-256 calculée et enregistrée : {fichier}\n{empreinte}")
             QMessageBox.information(
                 self, "Empreinte SHA-256 enregistrée",
@@ -5062,8 +5103,9 @@ class KSauvetageWindow(QDialog):
 
     # ---------- Destination ----------
     def choisir_destination(self):
-        chemin = QFileDialog.getExistingDirectory(
-            self, "Dossier de destination (disque annexe)", os.path.expanduser("~"))
+        chemin = choisir_dossier(
+            self, "Dossier de destination (disque annexe)", os.path.expanduser("~"),
+            log_fn=self.logg)
         if chemin:
             self.txt_destination.setText(chemin)
             self.maj_resume()
@@ -5226,6 +5268,7 @@ class KSauvetageWindow(QDialog):
         copies_ok = 0
         octets_ok = 0
         erreurs = []
+        a_rendre = []
         self.arret = False
         self.btn_sauver.setEnabled(False)
         self.btn_rechercher.setEnabled(False)
@@ -5239,8 +5282,10 @@ class KSauvetageWindow(QDialog):
                 dossier_cible = os.path.dirname(cible)
                 if dossier_cible and not os.path.isdir(dossier_cible):
                     os.makedirs(dossier_cible, exist_ok=True)
+                    a_rendre.append(dossier_cible)
                 cible_finale = nom_destination_unique(cible)
                 shutil.copy2(source, cible_finale)
+                a_rendre.append(cible_finale)
                 copies_ok += 1
                 octets_ok += taille
             except Exception as e:
@@ -5254,6 +5299,8 @@ class KSauvetageWindow(QDialog):
         self.btn_sauver.setEnabled(True)
         self.btn_rechercher.setEnabled(True)
         self.btn_arreter.setEnabled(False)
+        if a_rendre:
+            rendre_proprietaire(a_rendre, log_fn=self.logg)
         self.ecrire_rapport(dest, copies_ok, octets_ok, total, erreurs, introuvables)
         titre = "Sauvetage terminé ✅" if not self.arret else "Sauvetage interrompu"
         message = (f"{copies_ok}/{total} fichier(s) copié(s) ({taille_humaine(octets_ok)}).\n"
@@ -5284,6 +5331,7 @@ class KSauvetageWindow(QDialog):
                     f.write("\n=== Fichiers disparus entre la recherche et la copie ===\n")
                     for ligne in introuvables:
                         f.write(ligne + "\n")
+            rendre_proprietaire(chemin_rapport, log_fn=self.logg)
             self.logg("Rapport écrit : " + chemin_rapport)
         except Exception as e:
             self.logg(f"⚠ Rapport non écrit : {e}")
