@@ -121,7 +121,8 @@ class RapportWindow(QDialog):
     def sauvegarder_fichier(self):
         try:
             chemin = os.path.join(
-                bureau_utilisateur(), "rapport_karediag_smart.txt"
+                bureau_utilisateur(),
+                f"rapport_karediag_smart_{datetime.now().strftime('%Y%m%d_%H%M%S')}.txt"
             )
             with open(chemin, "w", encoding="utf-8") as f:
                 f.write(self.contenu)
@@ -693,7 +694,7 @@ class KJournalWindow(QDialog):
         self.btn_pause.setText("⏸ Pause")
         self.btn_pause.setEnabled(True)
         self.btn_suivi.setText("■ Arrêter le suivi")
-        self.log(f"[i] Suivi démarré ({args[2:]}) : les nouvelles entrées s'affichent ici.",
+        self.log(f"[i] Suivi démarré ({' '.join(args[1:])}) : les nouvelles entrées s'affichent ici.",
                  QColor("#e5c07b"))
 
     def arreter_suivi(self):
@@ -4356,10 +4357,12 @@ class KClonageWindow(QDialog):
                 QMessageBox.critical(self, "Destination invalide", f"Le dossier {dossier} n'existe pas.")
                 return
 
+        parent_src = disque_parent(src)
+        parent_dst = disque_parent(dst)
         if (src == dst
-                or disque_parent(src) == dst
-                or disque_parent(dst) == src
-                or disque_parent(src) == disque_parent(dst)):
+                or parent_src == dst
+                or parent_dst == src
+                or (parent_src and parent_dst and parent_src == parent_dst)):
             QMessageBox.critical(
                 self, "Collision interdite",
                 "Source et destination sont sur le même disque.\n"
@@ -4367,12 +4370,13 @@ class KClonageWindow(QDialog):
             )
             return
 
+        tailles = {b["nom"]: b["taille"] for b in self.blocs if isinstance(b["taille"], int)}
+        if type_src == "fichier":
+            taille_src = os.path.getsize(src)
+        else:
+            taille_src = tailles.get(src)
+
         if type_dst != "fichier":
-            tailles = {b["nom"]: b["taille"] for b in self.blocs if isinstance(b["taille"], int)}
-            if type_src == "fichier":
-                taille_src = os.path.getsize(src)
-            else:
-                taille_src = tailles.get(src)
             taille_dst = tailles.get(dst)
             if taille_src is None:
                 QMessageBox.critical(
@@ -4408,6 +4412,21 @@ class KClonageWindow(QDialog):
                     + "\n\nClonage annulé."
                 )
                 return
+        else:
+            dossier = os.path.dirname(dst) or "."
+            if taille_src is not None:
+                try:
+                    libre = shutil.disk_usage(dossier).free
+                    if libre < taille_src:
+                        QMessageBox.critical(
+                            self, "Espace insuffisant",
+                            f"L'espace libre de {dossier} ({libre / 1024**3:.2f} Go) est "
+                            f"insuffisant pour une image de {taille_src / 1024**3:.2f} Go.\n"
+                            "Choisissez une destination avec plus d'espace."
+                        )
+                        return
+                except OSError:
+                    pass
 
         confirmation = QMessageBox.question(
             self, "Confirmation critique",
@@ -4418,6 +4437,26 @@ class KClonageWindow(QDialog):
         )
         if confirmation != QMessageBox.Yes:
             return
+
+        if type_dst == "fichier" and os.path.exists(dst):
+            reponse_image = QMessageBox.question(
+                self, "Image existante",
+                f"Le fichier {dst} existe déjà.\n"
+                "ddrescue ne vide pas un fichier existant : des restes d'un "
+                "ancien clonage demeureraient à la fin de l'image et la "
+                "corrompraient.\n\nLe supprimer pour repartir d'une image neuve ?",
+                QMessageBox.Yes | QMessageBox.No, QMessageBox.No
+            )
+            if reponse_image != QMessageBox.Yes:
+                return
+            try:
+                os.remove(dst)
+            except OSError as e:
+                QMessageBox.critical(
+                    self, "Suppression impossible",
+                    f"Impossible de supprimer {dst} :\n{e}"
+                )
+                return
 
         journal = os.path.expanduser(
             f"~/karediag_ddrescue_{datetime.now().strftime('%Y%m%d_%H%M%S')}.log"
@@ -5743,23 +5782,8 @@ class KDiskApp(QMainWindow):
     def extraire_chemin_disque(self):
         return self.combo_disks.currentData()
 
-    def contient_systeme(self, disque):
-        cible = os.path.basename(disque)
-        try:
-            res = subprocess.run(
-                ["lsblk", "-r", "-no", "PKNAME,MOUNTPOINT"],
-                capture_output=True, text=True
-            )
-            for ligne in res.stdout.splitlines():
-                parts = ligne.split()
-                if len(parts) == 2 and parts[1] == "/" and parts[0] == cible:
-                    return True
-        except Exception:
-            pass
-        return False
-
     def verifier_cible_destructive(self, disque):
-        if self.contient_systeme(disque):
+        if device_contient_systeme(disque):
             QMessageBox.critical(
                 self, "Opération interdite",
                 f"{disque} contient le système d'exploitation actif.\n"
@@ -5805,9 +5829,11 @@ class KDiskApp(QMainWindow):
                 self.lbl_warning_format.setText("Suppression en cours...")
                 QApplication.processEvents()
                 subprocess.run(["udevadm", "settle"], capture_output=True, text=True, timeout=30)
+                disque_sh = shlex.quote(disque)
                 cmd = prefixe_privilege() + [
                     "bash", "-c",
-                    f"wipefs -a {disque} && wipefs -a {disque}?* 2>/dev/null; partprobe {disque}"
+                    f"wipefs -a {disque_sh} && wipefs -a {disque_sh}?* 2>/dev/null; "
+                    f"partprobe {disque_sh}"
                 ]
                 result = subprocess.run(cmd, capture_output=True, text=True)
                 if result.returncode == 0:

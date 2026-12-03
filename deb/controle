@@ -3,7 +3,7 @@ Version: __VERSION__
 Section: utils
 Priority: optional
 Architecture: all
-Depends: python3, python3-pyqt5, policykit-1 | pkexec, smartmontools, gddrescue, testdisk, parted, util-linux, hdparm
+Depends: python3, python3-pyqt5, policykit-1 | pkexec, smartmontools, gddrescue, testdisk, parted, util-linux, hdparm, dosfstools, ntfs-3g
 Recommends: lm-sensors, nvme-cli, usbutils, pciutils
 Maintainer: oliveval17-max <oliveval17-max@users.noreply.github.com>
 Homepage: https://github.com/oliveval17-max/KareDiag
