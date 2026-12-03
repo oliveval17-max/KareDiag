@@ -3850,6 +3850,24 @@ class KOutilsDisquesWindow(QDialog):
             self.process.kill()
 
 
+def arreter_outil_fermeture(processus, nom, log_fn=None):
+    """Arrête un outil lancé (QProcess) à la fermeture de sa fenêtre.
+
+    Arrêt doux (SIGTERM), puis forcé (SIGKILL) si l'outil ne répond pas
+    dans les 3 secondes. Sans cette attente suivie d'un arrêt forcé, un
+    outil lancé en root (photorec, ddrescue) peut survivre à la fenêtre
+    et continuer en tâche de fond, orphelin.
+    """
+    if processus is None:
+        return
+    processus.terminate()
+    if not processus.waitForFinished(3000):
+        if log_fn:
+            log_fn(f"{nom} ne répond pas : arrêt forcé.")
+        processus.kill()
+        processus.waitForFinished(1000)
+
+
 class KRecuperationWindow(QDialog):
     """Zone 3 : récupération de données (PhotoRec non-interactif, TestDisk)."""
 
@@ -4167,11 +4185,13 @@ class KRecuperationWindow(QDialog):
 
     def forcer_arret(self):
         if self.process is not None and self.process.state() != QProcess.NotRunning:
+            self.logg("PhotoRec ne répond pas : arrêt forcé.")
             self.process.kill()
 
     def closeEvent(self, event):
         if self.process is not None:
-            self.process.terminate()
+            self.logg("Fermeture de la fenêtre : arrêt de PhotoRec...")
+            arreter_outil_fermeture(self.process, "PhotoRec", log_fn=self.logg)
         event.accept()
 
 
@@ -4624,6 +4644,7 @@ class KClonageWindow(QDialog):
 
     def forcer_arret(self):
         if self.process is not None and self.process.state() != QProcess.NotRunning:
+            self.logg("ddrescue ne répond pas : arrêt forcé (le journal permet la reprise).")
             self.process.kill()
 
     def verifier_image(self):
@@ -4740,9 +4761,10 @@ class KClonageWindow(QDialog):
 
     def closeEvent(self, event):
         if self.process is not None:
-            self.process.terminate()
+            self.logg("Fermeture de la fenêtre : arrêt de ddrescue (le journal permet la reprise)...")
+            arreter_outil_fermeture(self.process, "ddrescue", log_fn=self.logg)
         if self.process_empreinte is not None:
-            self.process_empreinte.terminate()
+            arreter_outil_fermeture(self.process_empreinte, "Le calcul d'empreinte", log_fn=self.logg)
         event.accept()
 
 
