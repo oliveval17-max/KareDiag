@@ -1,0 +1,213 @@
+#!/usr/bin/env python3
+"""Tests hors interface de KareDiag : n'exige ni PyQt5 ni matériel.
+
+Compile les sources puis éprouve les fonctions pures (extraites du
+module par AST, car karediag.py importe PyQt5 en tête).
+"""
+
+import ast
+import os
+import py_compile
+import re
+import subprocess
+import tempfile
+import unittest
+
+RACINE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+MODULE = os.path.join(RACINE, "karediag.py")
+
+
+def symbole(arbre, nom):
+    for noeud in arbre.body:
+        if isinstance(noeud, ast.FunctionDef) and noeud.name == nom:
+            return noeud
+        if (isinstance(noeud, ast.Assign)
+                and isinstance(noeud.targets[0], ast.Name)
+                and noeud.targets[0].id == nom):
+            return noeud
+    raise AssertionError(f"Symbole introuvable : {nom}")
+
+
+class EnvironnementKareDiag:
+    """Charge les fonctions pures du module sans PyQt5."""
+
+    def __init__(self):
+        with open(MODULE, encoding="utf-8") as f:
+            self.arbre = ast.parse(f.read())
+        self.env = {"os": os, "re": re, "subprocess": subprocess}
+
+    def charger(self, nom):
+        if nom not in self.env:
+            noeud = symbole(self.arbre, nom)
+            exec(compile(ast.Module(body=[noeud], type_ignores=[]),
+                         nom, "exec"), self.env)
+        return self.env[nom]
+
+
+class TestCompilation(unittest.TestCase):
+    def test_compile_karediag(self):
+        py_compile.compile(MODULE, doraise=True)
+
+    def test_compile_generer_icone(self):
+        py_compile.compile(
+            os.path.join(RACINE, "deb", "generer_icone.py"), doraise=True)
+
+
+class TestHelpers(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.kd = EnvironnementKareDiag()
+        for nom in ("taille_humaine", "normaliser_extensions",
+                    "nom_destination_unique", "distro_detectee"):
+            cls.kd.charger(nom)
+
+    def test_taille_humaine(self):
+        f = self.kd.env["taille_humaine"]
+        self.assertEqual(f(None), "?")
+        self.assertEqual(f(500), "500 o")
+        self.assertEqual(f(512110), "500.1 Ko")
+        self.assertEqual(f(2147483648), "2.0 Go")
+
+    def test_normaliser_extensions(self):
+        f = self.kd.env["normaliser_extensions"]
+        self.assertEqual(f("jpg, PNG; .heic"), {".jpg", ".png", ".heic"})
+        self.assertEqual(f("  ,, ;; "), set())
+
+    def test_distro_detectee(self):
+        f = self.kd.env["distro_detectee"]
+        with tempfile.NamedTemporaryFile("w", suffix=".release",
+                                         delete=False) as tmp:
+            tmp.write('NAME="Ma Distro"\nPRETTY_NAME="Ma Distro 1.2"\n')
+            chemin = tmp.name
+        try:
+            self.assertEqual(f(chemin), "Ma Distro 1.2")
+        finally:
+            os.unlink(chemin)
+        self.assertEqual(f("/non/existant"), "Linux")
+
+    def test_nom_destination_unique(self):
+        f = self.kd.env["nom_destination_unique"]
+        with tempfile.TemporaryDirectory() as d:
+            cible = os.path.join(d, "photo.jpg")
+            self.assertEqual(f(cible), cible)
+            open(cible, "w").close()
+            self.assertEqual(f(cible), os.path.join(d, "photo_1.jpg"))
+            open(os.path.join(d, "photo_1.jpg"), "w").close()
+            self.assertEqual(f(cible), os.path.join(d, "photo_2.jpg"))
+
+
+class TestRechercheSauvetage(unittest.TestCase):
+    """Zone 17 : construction find, exclusions système, plan de copies."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.kd = EnvironnementKareDiag()
+        for nom in ("DOSSIERS_SYSTEME_EXCLUS", "construire_args_recherche",
+                    "planifier_copies", "cibles_montables"):
+            cls.kd.charger(nom)
+
+    def setUp(self):
+        self.d = tempfile.mkdtemp()
+        os.makedirs(os.path.join(self.d, "photos"))
+        os.makedirs(os.path.join(self.d, "proc"))
+        os.makedirs(os.path.join(self.d, ".Trash-1000"))
+        for p in ("photos/vacances.JPG", "rapport.pdf", "musique.mp3",
+                  "proc/fantome.jpg", ".Trash-1000/corbeille.jpg"):
+            open(os.path.join(self.d, p), "w").close()
+
+    def tearDown(self):
+        subprocess.run(["rm", "-rf", self.d], check=True)
+
+    def test_find_exclut_les_dossiers_systeme_et_corbeilles(self):
+        f = self.kd.env["construire_args_recherche"]
+        args = f(self.d, [".jpg", ".pdf"])
+        self.assertIsNotNone(args)
+        r = subprocess.run(args, capture_output=True, text=True, check=True)
+        trouves = sorted(
+            os.path.relpath(l, self.d) for l in r.stdout.splitlines())
+        self.assertEqual(trouves, ["photos/vacances.JPG", "rapport.pdf"])
+
+    def test_find_sans_exclusion_garde_tout(self):
+        f = self.kd.env["construire_args_recherche"]
+        args = f(self.d, [".jpg"], exclure_systeme=False)
+        r = subprocess.run(args, capture_output=True, text=True, check=True)
+        trouves = sorted(
+            os.path.relpath(l, self.d) for l in r.stdout.splitlines())
+        self.assertIn(".Trash-1000/corbeille.jpg", trouves)
+        self.assertIn("proc/fantome.jpg", trouves)
+
+    def test_find_vide_sur_arguments_insuffisants(self):
+        f = self.kd.env["construire_args_recherche"]
+        self.assertIsNone(f("", [".jpg"]))
+        self.assertIsNone(f(self.d, []))
+
+    def test_planifier_copies_plat_dedoublonne(self):
+        f = self.kd.env["planifier_copies"]
+        src1 = os.path.join(self.d, "photos/vacances.JPG")
+        src2 = os.path.join(self.d, "musique.mp3")
+        copies, introuvables = f([src1, src1, src2], self.d, "/dest", False)
+        self.assertEqual(introuvables, [])
+        noms = [os.path.basename(c) for _, c, _ in copies]
+        self.assertEqual(len(noms), 3)
+        self.assertEqual(len(set(noms)), 3)
+
+    def test_planifier_copies_signale_les_introuvables(self):
+        f = self.kd.env["planifier_copies"]
+        absent = os.path.join(self.d, "disparu.jpg")
+        copies, introuvables = f([absent], self.d, "/dest", False)
+        self.assertEqual(copies, [])
+        self.assertEqual(introuvables, [absent])
+
+    def test_cibles_montables(self):
+        f = self.kd.env["cibles_montables"]
+        blocs = [
+            {"type": "part", "nom": "/dev/sdb1"},
+            {"type": "disk", "nom": "/dev/sda"},
+            {"type": "disk", "nom": "/dev/sdc", "fstype": "vfat"},
+        ]
+        cibles = [b["nom"] for b in f(blocs)]
+        self.assertEqual(cibles, ["/dev/sdb1", "/dev/sdc"])
+
+
+class TestSensors3Conf(unittest.TestCase):
+    """Zone 15 : lecture des libellés et ratios de /etc/sensors3.conf."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.kd = EnvironnementKareDiag()
+        cls.kd.charger("lire_rails_sensors3_conf")
+
+    def lire(self, contenu):
+        f = self.kd.env["lire_rails_sensors3_conf"]
+        with tempfile.NamedTemporaryFile("w", suffix=".conf",
+                                         delete=False) as tmp:
+            tmp.write(contenu)
+            chemin = tmp.name
+        try:
+            return f(chemin)
+        finally:
+            os.unlink(chemin)
+
+    def test_labels_et_ratios(self):
+        rails = self.lire(
+            'chip "it8620-*"\n'
+            '    label in2 "+12V"\n'
+            '    compute in2 @*6.0, @/6.0\n'
+            '    label in3 "+5V"\n'
+            '    compute in3 @*2.5, @/2.5\n')
+        self.assertEqual(rails["it8620"]["in2"], ("+12V", 6.0, None))
+        self.assertEqual(rails["it8620"]["in3"], ("+5V", 2.5, None))
+
+    def test_expression_suspecte_rejetee(self):
+        rails = self.lire(
+            'chip "it8620-*"\n'
+            '    compute in2 @*__import__("os"), @/1\n')
+        self.assertEqual(rails, {})
+
+    def test_fichier_absent(self):
+        f = self.kd.env["lire_rails_sensors3_conf"]
+        self.assertEqual(f("/n/existe/pas.conf"), {})
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)

@@ -22,7 +22,7 @@ from PyQt5.QtGui import (QColor, QBrush, QIcon, QPixmap, QPainter, QPen,
                          QFont, QPainterPath)
 
 NOM_APPLICATION = "KareDiag"
-VERSION_APPLICATION = "8.6.2"
+VERSION_APPLICATION = "8.6.3"
 
 
 # ============================================================
@@ -2226,12 +2226,16 @@ FAMILLES_FORMATS = [
 ]
 
 # Dossiers système exclus de la recherche (insensible à la casse).
+# Les corbeilles (.trash* : .Trash, .Trash-1000, .Trashes... et tout
+# dossier « trash ») sont exclues : elles contiennent des fichiers que
+# l'utilisateur a volontairement supprimés.
 DOSSIERS_SYSTEME_EXCLUS = {
     "windows", "program files", "program files (x86)", "programdata",
     "$recycle.bin", "system volume information", "appdata",
     "proc", "sys", "dev", "run", "var", "usr", "bin", "sbin",
     "lib", "lib32", "lib64", "libx32", "boot", "etc", "opt",
     "snap", "flatpak", "tmp", ".snapshots",
+    ".trash*", "trash",
 }
 
 POINT_MONTAGE_SAUVETAGE = "/mnt/karediag_sauvetage"
@@ -2283,7 +2287,7 @@ def nom_destination_unique(chemin):
 
 
 def taille_humaine(nb_octets):
-    """Taille lisible : 512110 -> '512.1 Mo', 2147483648 -> '2.0 Go'."""
+    """Taille lisible : 512110 -> '500.1 Ko', 2147483648 -> '2.0 Go'."""
     if nb_octets is None:
         return "?"
     nb = float(nb_octets)
@@ -4046,8 +4050,10 @@ class KRecuperationWindow(QDialog):
                 try:
                     subprocess.Popen(cmd, start_new_session=True)
                     self.logg(f"TestDisk lancé avec privilèges (pkexec) dans {cmd[0]} sur {cible}.")
-                    self.logg("Si l'authentification est refusée, le terminal proposera "
-                              "de relancer TestDisk sans privilèges (analyse seule).")
+                    self.logg("Le mot de passe est demandé dans une fenêtre graphique "
+                              "PolicyKit (pas dans le terminal). Si vous le refusez, le "
+                              "terminal proposera de relancer TestDisk sans privilèges "
+                              "(analyse seule, aucune écriture possible).")
                     return
                 except Exception:
                     continue
@@ -5350,7 +5356,8 @@ class KDiskApp(QMainWindow):
         self.group_zone3 = QGroupBox(" Zone 3 : Récupération de données ")
         layout_zone3 = QHBoxLayout()
 
-        lbl_krec = QLabel("Fichiers effacés (PhotoRec) et partitions perdues (TestDisk). Destination : toujours sur un autre disque.")
+        lbl_krec = QLabel("Fichiers effacés (PhotoRec) et partitions perdues (TestDisk). Destination : toujours sur un autre disque. "
+                          "TestDisk s'ouvre dans un terminal : le mot de passe est demandé dans une fenêtre graphique PolicyKit, pas dans le terminal.")
         self.btn_open_krec = QPushButton("Ouvrir la récupération de données")
         self.btn_open_krec.clicked.connect(self.ouvrir_krec)
 
