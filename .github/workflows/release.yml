@@ -1,0 +1,77 @@
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+jobs:
+  paquet:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.x"
+
+      - name: Construction du paquet
+        run: sh deb/construire_deb.sh
+
+      - name: Controles du paquet
+        run: |
+          VERSION_PAQUET="$(dpkg-deb -f karediag_*_all.deb Version)"
+          VERSION_TAG="${GITHUB_REF_NAME#v}"
+          echo "Tag : $GITHUB_REF_NAME — Paquet : $VERSION_PAQUET"
+          [ "$VERSION_PAQUET" = "$VERSION_TAG" ] || {
+            echo "ERREUR : la version du paquet ($VERSION_PAQUET) ne correspond pas au tag ($VERSION_TAG)" >&2
+            exit 1
+          }
+          dpkg-deb -I karediag_*_all.deb
+
+      - name: Empreinte SHA-256
+        run: |
+          DEB="$(ls karediag_*_all.deb)"
+          sha256sum "$DEB" > "$DEB.sha256"
+          cat "$DEB.sha256"
+
+      - name: Publication de la release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          TAG="$GITHUB_REF_NAME"
+          DEB="$(ls karediag_*_all.deb)"
+          SHA="$(cut -d' ' -f1 "$DEB.sha256")"
+
+          cat > notes_release.md <<EOF
+          Paquet Debian \`$DEB\` construit automatiquement par la CI depuis le tag \`$TAG\`.
+
+          ## Installation
+          \`\`\`bash
+          sudo apt install ./$DEB
+          \`\`\`
+
+          ## Empreinte SHA-256
+          \`\`\`
+          $SHA  $DEB
+          \`\`\`
+
+          ## Prerequis (Debian / Ubuntu / Mint / Kaisen)
+          \`\`\`bash
+          sudo apt install python3 python3-pyqt5 policykit-1 smartmontools \\
+              gddrescue testdisk hdparm lm-sensors nvme-cli parted util-linux \\
+              dosfstools ntfs-3g
+          \`\`\`
+
+          KareDiag — oliveval17-max avec Mistral Vibe Code 🇫🇷
+          EOF
+
+          if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+              gh release upload "$TAG" "$DEB" "$DEB.sha256" --repo "$GITHUB_REPOSITORY" --clobber
+              gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" --notes-file notes_release.md
+          else
+              gh release create "$TAG" "$DEB" "$DEB.sha256" --repo "$GITHUB_REPOSITORY" \
+                  --title "KareDiag $TAG" --notes-file notes_release.md
+          fi
