@@ -137,6 +137,12 @@ Rechargez KareDiag : la Zone 15 remonte températures, ventilateurs et tensions.
 
 ---
 
+## 📜 Licence
+
+KareDiag est un logiciel libre distribué sous licence **GNU GPL v3 ou ultérieure** (GPL-3.0-or-later). Vous êtes libre de l'utiliser, de l'étudier, de le modifier et de le redistribuer, à condition de conserver cette licence (voir le fichier [LICENSE](LICENSE)).
+
+---
+
 ## ✒️ Crédits
 
 KareDiag — **oliveval17-max avec Mistral Vibe Code** : KareDiag V-8.6.5 optimisé pour Kaisen Linux 🇫🇷
