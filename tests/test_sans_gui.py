@@ -118,6 +118,7 @@ class TestRechercheSauvetage(unittest.TestCase):
     def setUpClass(cls):
         cls.kd = EnvironnementKareDiag()
         for nom in ("DOSSIERS_SYSTEME_EXCLUS", "DOSSIERS_SYSTEME_PARTOUT",
+                    "FSTYPES_NON_MONTABLES",
                     "CORBEILLES_EXCLUES", "construire_args_recherche",
                     "est_dossier_systeme", "dossiers_systeme_ignores",
                     "planifier_copies", "cibles_montables"):
@@ -252,6 +253,23 @@ class TestRechercheSauvetage(unittest.TestCase):
         ]
         cibles = [b["nom"] for b in f(blocs)]
         self.assertEqual(cibles, ["/dev/sdb1", "/dev/sdc"])
+
+    def test_disque_entier_chiffre_ou_raid_exclu(self):
+        f = self.kd.env["cibles_montables"]
+        blocs = [
+            {"type": "disk", "nom": "/dev/sdc", "fstype": "ext4"},
+            {"type": "disk", "nom": "/dev/sdd", "fstype": "crypto_LUKS"},
+            {"type": "disk", "nom": "/dev/sde", "fstype": "LVM2_member"},
+            {"type": "disk", "nom": "/dev/sdf", "fstype": "linux_raid_member"},
+            {"type": "part", "nom": "/dev/sdg1", "fstype": "crypto_LUKS"},
+        ]
+        # Les partitions restent proposées (comportement inchangé).
+        self.assertEqual([b["nom"] for b in f(blocs)], ["/dev/sdc", "/dev/sdg1"])
+
+    def test_lsblk_demande_la_colonne_fstype(self):
+        with open(MODULE, encoding="utf-8") as fh:
+            source = fh.read()
+        self.assertIn("MOUNTPOINT,FSTYPE", source)
 
 
 class TestProtectionDisques(unittest.TestCase):

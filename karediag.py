@@ -2474,7 +2474,7 @@ def lister_blocs():
     entrees = []
     try:
         res = subprocess.run(
-            ["lsblk", "-b", "-o", "NAME,TYPE,SIZE,ROTA,MODEL,SERIAL,MOUNTPOINT", "--json"],
+            ["lsblk", "-b", "-o", "NAME,TYPE,SIZE,ROTA,MODEL,SERIAL,MOUNTPOINT,FSTYPE", "--json"],
             capture_output=True, text=True, check=True
         )
         data = json.loads(res.stdout)
@@ -2852,6 +2852,14 @@ def planifier_copies(resultats, racine, destination, garder_arbo):
     return copies, introuvables
 
 
+# Contenus d'un disque entier qui ne sont PAS un système de fichiers
+# montable : volumes chiffrés, grappes RAID/LVM, swap, ZFS...
+FSTYPES_NON_MONTABLES = {
+    "crypto_luks", "lvm2_member", "lvm1_member", "linux_raid_member",
+    "isw_raid_member", "ddf_raid_member", "swap", "zfs_member", "bcache",
+}
+
+
 def cibles_montables(blocs):
     """Filtre pour la Zone 17 : les cibles montables uniquement.
 
@@ -2859,14 +2867,16 @@ def cibles_montables(blocs):
     entiers portant DIRECTEMENT un système de fichiers (clés USB sans
     table de partitions). Un disque à table de partitions classique
     (ex. /dev/sda) n'est PAS montable → exclu pour éviter l'erreur
-    « superbloc erroné ».
+    « superbloc erroné ». Un disque entier chiffré ou membre d'une grappe
+    (LUKS, LVM, RAID...) est aussi exclu : le monter échouerait.
     """
     cibles = []
     for b in blocs:
         if b.get("type") == "part":
             cibles.append(b)
         elif b.get("type") == "disk" and b.get("fstype"):
-            cibles.append(b)
+            if b["fstype"].lower() not in FSTYPES_NON_MONTABLES:
+                cibles.append(b)
     return cibles
 
 
