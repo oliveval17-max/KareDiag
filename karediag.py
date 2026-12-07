@@ -25,6 +25,7 @@ import shlex
 import shutil
 import glob
 import getpass
+import tempfile
 import pwd
 import time
 from datetime import datetime
@@ -2117,24 +2118,74 @@ def audit_analyser(hw, sw):
     return {"score": score, "recommendations": recs}
 
 
+def ecrire_json_atomique(chemin, donnees):
+    """Écrit un fichier JSON sans jamais le laisser à moitié écrit.
+
+    On écrit d'abord dans un fichier temporaire du même dossier, puis on
+    le renomme d'un coup : une coupure de courant ou un plantage pendant
+    l'écriture laisse l'ancien fichier intact au lieu de le corrompre.
+    """
+    dossier = os.path.dirname(chemin) or "."
+    fd, tmp = tempfile.mkstemp(dir=dossier, prefix=".tmp_", suffix=".json")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            json.dump(donnees, f, indent=2, ensure_ascii=False)
+            f.flush()
+            os.fsync(f.fileno())
+        os.chmod(tmp, 0o644)
+        os.replace(tmp, chemin)
+    except BaseException:
+        try:
+            os.remove(tmp)
+        except OSError:
+            pass
+        raise
+
+
+def audit_lire_historique():
+    """Renvoie (liste, lisible).
+
+    Fichier absent : ([], True) — premier audit, rien d'anormal.
+    Fichier présent mais illisible ou de forme inattendue : ([], False).
+    La distinction est essentielle : un historique corrompu ne doit pas
+    être confondu avec un historique vide (voir audit_sauver_historique).
+    """
+    try:
+        with open(HISTORY_FILE, "r", encoding="utf-8") as f:
+            donnees = json.load(f)
+    except FileNotFoundError:
+        return [], True
+    except Exception:
+        return [], False
+    if not isinstance(donnees, list):
+        return [], False
+    return [e for e in donnees if isinstance(e, dict)], True
+
+
+def audit_charger_historique():
+    return audit_lire_historique()[0]
+
+
+def audit_mettre_de_cote_historique():
+    """Renomme un historique illisible pour le conserver au lieu de l'écraser."""
+    horodatage = datetime.now().strftime("%Y%m%d_%H%M%S")
+    try:
+        os.replace(HISTORY_FILE, f"{HISTORY_FILE}.corrompu-{horodatage}")
+    except OSError:
+        pass
+
+
 def audit_sauver_historique(score, nb_critiques, nb_avertissements, fichier=None):
     os.makedirs(HISTORY_DIR, exist_ok=True)
-    hist = audit_charger_historique()
+    hist, lisible = audit_lire_historique()
+    if not lisible:
+        audit_mettre_de_cote_historique()
     hist.append({"date": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
                  "score": score, "critiques": nb_critiques,
                  "avertissements": nb_avertissements, "fichier": fichier})
     hist = hist[-50:]
-    with open(HISTORY_FILE, "w", encoding="utf-8") as f:
-        json.dump(hist, f, indent=2, ensure_ascii=False)
+    ecrire_json_atomique(HISTORY_FILE, hist)
     audit_nettoyer_rapports()
-
-
-def audit_charger_historique():
-    try:
-        with open(HISTORY_FILE, "r", encoding="utf-8") as f:
-            return json.load(f)
-    except Exception:
-        return []
 
 
 # ============================================================
@@ -2153,8 +2204,7 @@ def audit_sauver_rapport_complet(resultat):
         AUDITS_DIR,
         f"audit_{datetime.now().strftime('%Y%m%d_%H%M%S')}.json"
     )
-    with open(chemin, "w", encoding="utf-8") as f:
-        json.dump(resultat, f, indent=2, ensure_ascii=False)
+    ecrire_json_atomique(chemin, resultat)
     return chemin
 
 
@@ -2169,13 +2219,28 @@ def audit_charger_rapport(chemin):
         return None
 
 
+def rapports_audit_a_supprimer(chemins, gardes, conserver=50):
+    """Rapports complets à supprimer (fonction pure, testable).
+
+    On ne supprime qu'un rapport qui n'est ni cité par l'historique ni
+    parmi les « conserver » plus récents (le nom contient la date). Ainsi
+    un historique perdu ou abîmé n'entraîne plus l'effacement de tous les
+    anciens rapports.
+    """
+    recents = set(sorted(chemins, key=os.path.basename)[-conserver:])
+    return [c for c in chemins if c not in gardes and c not in recents]
+
+
 def audit_nettoyer_rapports():
-    """Supprime les rapports complets orphelins (absents de l'historique)."""
+    """Supprime les rapports complets devenus inutiles (voir ci-dessus)."""
     try:
-        gardes = {e.get("fichier") for e in audit_charger_historique()}
-        for chemin in glob.glob(os.path.join(AUDITS_DIR, "audit_*.json")):
-            if chemin not in gardes:
-                os.remove(chemin)
+        hist, lisible = audit_lire_historique()
+        if not lisible:
+            return
+        gardes = {e.get("fichier") for e in hist}
+        chemins = glob.glob(os.path.join(AUDITS_DIR, "audit_*.json"))
+        for chemin in rapports_audit_a_supprimer(chemins, gardes):
+            os.remove(chemin)
     except Exception:
         pass
 

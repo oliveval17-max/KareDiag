@@ -303,6 +303,74 @@ class TestMontageLectureSeule(unittest.TestCase):
         self.assertEqual(self.f(" EXT4\n"), "ro,noload")
 
 
+class TestHistoriqueAudit(unittest.TestCase):
+    """Un historique corrompu ne doit jamais effacer les rapports."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.kd = EnvironnementKareDiag()
+        import json as _json
+        import tempfile as _tempfile
+        cls.kd.env.update({"json": _json, "tempfile": _tempfile})
+        for nom in ("audit_lire_historique", "ecrire_json_atomique",
+                    "rapports_audit_a_supprimer"):
+            cls.kd.charger(nom)
+
+    def setUp(self):
+        self.d = tempfile.mkdtemp()
+        self.fichier = os.path.join(self.d, "audit_history.json")
+        self.kd.env["HISTORY_FILE"] = self.fichier
+
+    def tearDown(self):
+        subprocess.run(["rm", "-rf", self.d], check=True)
+
+    def test_fichier_absent_est_normal(self):
+        self.assertEqual(self.kd.env["audit_lire_historique"](), ([], True))
+
+    def test_fichier_corrompu_est_signale(self):
+        with open(self.fichier, "w") as f:
+            f.write('[{"date": "2026-01-01", "sco')
+        self.assertEqual(self.kd.env["audit_lire_historique"](), ([], False))
+
+    def test_forme_inattendue_est_signalee(self):
+        with open(self.fichier, "w") as f:
+            f.write('{"pas": "une liste"}')
+        self.assertEqual(self.kd.env["audit_lire_historique"](), ([], False))
+
+    def test_entrees_non_dict_ignorees(self):
+        with open(self.fichier, "w") as f:
+            f.write('[{"date": "a"}, 3, "x"]')
+        self.assertEqual(self.kd.env["audit_lire_historique"](), ([{"date": "a"}], True))
+
+    def test_ecriture_atomique_remplace_sans_residu(self):
+        ecrire = self.kd.env["ecrire_json_atomique"]
+        ecrire(self.fichier, [{"a": 1}])
+        ecrire(self.fichier, [{"a": 2}])
+        self.assertEqual(self.kd.env["audit_lire_historique"](), ([{"a": 2}], True))
+        self.assertEqual(os.listdir(self.d), ["audit_history.json"])
+        self.assertEqual(os.stat(self.fichier).st_mode & 0o777, 0o644)
+
+    def test_echec_decriture_garde_l_ancien_fichier(self):
+        ecrire = self.kd.env["ecrire_json_atomique"]
+        ecrire(self.fichier, [{"a": 1}])
+        with self.assertRaises(TypeError):
+            ecrire(self.fichier, [object()])
+        self.assertEqual(self.kd.env["audit_lire_historique"](), ([{"a": 1}], True))
+        self.assertEqual(os.listdir(self.d), ["audit_history.json"])
+
+    def test_rapports_recents_conserves_meme_sans_historique(self):
+        f = self.kd.env["rapports_audit_a_supprimer"]
+        chemins = [f"/x/audit_2026010{i}_000000.json" for i in range(1, 10)]
+        self.assertEqual(f(chemins, set()), [])
+
+    def test_rapports_anciens_orphelins_supprimes(self):
+        f = self.kd.env["rapports_audit_a_supprimer"]
+        chemins = [f"/x/audit_202601{i:02d}_000000.json" for i in range(1, 8)]
+        a_supprimer = f(chemins, {chemins[0]}, conserver=3)
+        # gardés : le 1er (historique) et les 3 plus récents ; supprimés : 2e à 4e
+        self.assertEqual(a_supprimer, chemins[1:4])
+
+
 class TestProprietaireOriginal(unittest.TestCase):
     """Identification de l'utilisateur d'origine (chown des sorties)."""
 
