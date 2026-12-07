@@ -793,6 +793,131 @@ class TestFermetureEtEchecDeDemarrage(unittest.TestCase):
         self.assertTrue(fen.btn_verif_empreinte.actif)
 
 
+JOURNAL_EXEMPLE = """# Mapfile. Created by GNU ddrescue version 1.27
+# Command line: ddrescue /dev/sdb /dev/sdc carte.log
+# Start time:   2026-12-07 18:00:00
+# Current time: 2026-12-07 18:10:00
+# Copying non-tried blocks... Pass 1 (forwards)
+# current_pos  current_status  current_pass
+0x40000000     ?               1
+#      pos        size  status
+0x00000000  0x30000000  +
+0x30000000  0x00001000  -
+0x30001000  0x0FFFF000  ?
+"""
+
+
+class TestJournalDdrescue(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        import contextlib as _c, hashlib as _h
+        cls.kd = EnvironnementKareDiag()
+        cls.kd.env.update({"hashlib": _h, "contextlib": _c, "pwd": pwd,
+                           "HISTORY_DIR": "/n/existe/pas"})
+        for nom in ("est_root", "uid_proprietaire_original",
+                    "en_tant_qu_utilisateur_original",
+                    "rendre_dossier_historique_a_utilisateur",
+                    "cle_clonage", "analyser_journal_ddrescue",
+                    "decision_reprise", "identite_source_clonage",
+                    "preparer_journal_clonage", "lire_etat_journal_clonage",
+                    "supprimer_journal_clonage"):
+            cls.kd.charger(nom)
+
+    def setUp(self):
+        self.d = tempfile.mkdtemp()
+        self.kd.env["DOSSIER_CLONAGES"] = os.path.join(self.d, "clonages")
+
+    def tearDown(self):
+        subprocess.run(["rm", "-rf", self.d], check=True)
+
+    def test_analyse_du_journal(self):
+        etat = self.kd.env["analyser_journal_ddrescue"](JOURNAL_EXEMPLE)
+        self.assertEqual(etat["recupere"], 0x30000000)
+        self.assertEqual(etat["total"], 0x30000000 + 0x1000 + 0x0FFFF000)
+
+    def test_journal_vide_ou_illisible(self):
+        f = self.kd.env["analyser_journal_ddrescue"]
+        self.assertIsNone(f(""))
+        self.assertIsNone(f("# seulement un commentaire\n"))
+        self.assertIsNone(f("0x0 ? 1\n"))
+        self.assertIsNone(f("n'importe quoi\ntrois mots ici\nab cd ef\n"))
+
+    def test_decisions(self):
+        f = self.kd.env["decision_reprise"]
+        partiel = {"recupere": 10, "total": 100}
+        complet = {"recupere": 100, "total": 100}
+        self.assertEqual(f(None, True, True), "neuf")
+        self.assertEqual(f(partiel, True, True), "reprise_possible")
+        self.assertEqual(f(partiel, True, False), "reprise_possible")
+        self.assertEqual(f(complet, True, True), "termine")
+        # image supprimée entre-temps : le journal mentirait à ddrescue
+        self.assertEqual(f(partiel, False, True), "journal_orphelin")
+        # destination = disque : pas d'image à retrouver
+        self.assertEqual(f(partiel, False, False), "reprise_possible")
+
+    def test_cle_stable_et_discriminante(self):
+        f = self.kd.env["cle_clonage"]
+        a = f("/dev/sdb", "/dev/sdc", "S/N1", 1000)
+        self.assertEqual(a, f("/dev/sdb", "/dev/sdc", "S/N1", 1000))
+        self.assertEqual(len(a), 16)
+        for autre in (f("/dev/sdb", "/dev/sdd", "S/N1", 1000),
+                      f("/dev/sdx", "/dev/sdc", "S/N1", 1000),
+                      f("/dev/sdb", "/dev/sdc", "S/N2", 1000),   # autre disque sous le même nom
+                      f("/dev/sdb", "/dev/sdc", "S/N1", 2000)):
+            self.assertNotEqual(a, autre)
+
+    def test_identite_d_une_image_change_si_elle_change(self):
+        f = self.kd.env["identite_source_clonage"]
+        img = os.path.join(self.d, "src.img")
+        with open(img, "wb") as fh:
+            fh.write(b"abc")
+        avant = f(img)
+        os.utime(img, ns=(10**18, 10**18))
+        self.assertNotEqual(avant, f(img))
+
+    def test_preparation_et_lecture(self):
+        f = self.kd.env["preparer_journal_clonage"]
+        src = os.path.join(self.d, "src.img")
+        open(src, "w").close()
+        journal, erreur = f(src, "/dev/sdc", 0)
+        self.assertIsNone(erreur)
+        self.assertTrue(os.path.isdir(self.kd.env["DOSSIER_CLONAGES"]))
+        self.assertTrue(os.path.basename(journal).startswith("ddrescue_"))
+        self.assertIsNone(self.kd.env["lire_etat_journal_clonage"](journal))
+        with open(journal, "w") as fh:
+            fh.write(JOURNAL_EXEMPLE)
+        self.assertIsNotNone(self.kd.env["lire_etat_journal_clonage"](journal))
+        self.assertIsNone(self.kd.env["supprimer_journal_clonage"](journal))
+        self.assertIsNone(self.kd.env["supprimer_journal_clonage"](journal))  # déjà absent
+        self.assertFalse(os.path.exists(journal))
+
+    def test_dossier_clonages_lien_symbolique_refuse(self):
+        cible = os.path.join(self.d, "ailleurs")
+        os.makedirs(cible)
+        os.symlink(cible, self.kd.env["DOSSIER_CLONAGES"])
+        src = os.path.join(self.d, "src.img")
+        open(src, "w").close()
+        journal, erreur = self.kd.env["preparer_journal_clonage"](src, "/dev/sdc", 0)
+        self.assertIsNone(journal)
+        self.assertIn("pas un dossier ordinaire", erreur)
+
+    def test_journal_lien_symbolique_supprime_sans_toucher_la_cible(self):
+        f = self.kd.env["preparer_journal_clonage"]
+        src = os.path.join(self.d, "src.img")
+        open(src, "w").close()
+        journal, _ = f(src, "/dev/sdc", 0)
+        secret = os.path.join(self.d, "secret.txt")
+        with open(secret, "w") as fh:
+            fh.write("A")
+        os.symlink(secret, journal)
+        journal2, erreur = f(src, "/dev/sdc", 0)
+        self.assertIsNone(erreur)
+        self.assertEqual(journal, journal2)
+        self.assertFalse(os.path.lexists(journal))
+        with open(secret) as fh:
+            self.assertEqual(fh.read(), "A")
+
+
 class TestProprietaireOriginal(unittest.TestCase):
     """Identification de l'utilisateur d'origine (chown des sorties)."""
 

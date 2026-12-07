@@ -27,6 +27,7 @@ import shlex
 import shutil
 import glob
 import getpass
+import hashlib
 import tempfile
 import traceback
 import pwd
@@ -2575,6 +2576,125 @@ def device_contient_systeme(chemin):
     return True
 
 
+# ============================================================
+# KareDiag - Journal ddrescue (Zone 4) : reprise d'un clonage interrompu
+# ddrescue sait reprendre là où il s'est arrêté, à condition de retrouver
+# le MÊME journal (« mapfile »). Le nom du journal est donc déterminé par
+# la source et la destination, et non plus par l'heure de lancement.
+# ============================================================
+DOSSIER_CLONAGES = os.path.join(HISTORY_DIR, "clonages")
+
+
+def identite_source_clonage(src):
+    """Texte qui identifie la source : un autre disque, ou une image modifiée,
+    ne doit jamais reprendre le journal d'un clonage précédent."""
+    try:
+        if os.path.isfile(src):
+            st = os.stat(src)
+            return f"fichier:{st.st_size}:{st.st_mtime_ns}"
+        res = subprocess.run(
+            ["lsblk", "-dnr", "-o", "SERIAL,WWN,SIZE,MODEL,UUID,PARTUUID", src],
+            capture_output=True, text=True, timeout=15
+        )
+        return "bloc:" + res.stdout.strip()
+    except Exception:
+        return "inconnue"
+
+
+def cle_clonage(src, dst, identite_src, taille_src):
+    """Clé courte et stable d'un clonage (source, destination, identité)."""
+    brut = "\0".join([str(src), str(dst), str(identite_src), str(taille_src)])
+    return hashlib.sha256(brut.encode("utf-8", "replace")).hexdigest()[:16]
+
+
+def analyser_journal_ddrescue(texte):
+    """Résume un journal ddrescue : {"recupere": octets, "total": octets}.
+
+    Format : commentaires « # », puis une ligne d'état courant, puis des
+    lignes « position taille statut » (statut « + » = récupéré). Renvoie
+    None si le journal est vide ou illisible.
+    """
+    lignes = [l.strip() for l in texte.splitlines()
+              if l.strip() and not l.lstrip().startswith("#")]
+    recupere = total = 0
+    for ligne in lignes[1:]:  # la 1re ligne est l'état courant
+        champs = ligne.split()
+        if len(champs) < 3 or len(champs[2]) != 1 or champs[2] not in "?*/-+":
+            continue
+        try:
+            taille = int(champs[1], 0)
+        except ValueError:
+            continue
+        total += taille
+        if champs[2] == "+":
+            recupere += taille
+    if total <= 0:
+        return None
+    return {"recupere": recupere, "total": total}
+
+
+def decision_reprise(etat, image_existe, destination_fichier):
+    """Que faire d'un journal trouvé ? (fonction pure)
+
+    "neuf"             : pas de journal exploitable, clonage normal
+    "reprise_possible" : clonage interrompu, on peut le reprendre
+    "termine"          : le clonage précédent était complet : on repart à neuf
+    "journal_orphelin" : le journal existe mais l'image a disparu : inutilisable
+                         (ddrescue croirait les données déjà copiées)
+    """
+    if etat is None:
+        return "neuf"
+    if destination_fichier and not image_existe:
+        return "journal_orphelin"
+    if etat["recupere"] >= etat["total"]:
+        return "termine"
+    return "reprise_possible"
+
+
+def preparer_journal_clonage(src, dst, taille_src):
+    """Prépare ~/.karediag/clonages et renvoie (chemin_journal, erreur).
+
+    Tout se fait sous l'identité de l'utilisateur ; un dossier ou un journal
+    qui serait un lien symbolique est refusé (ddrescue, lui, écrit en root).
+    """
+    journal = os.path.join(
+        DOSSIER_CLONAGES,
+        "ddrescue_" + cle_clonage(src, dst, identite_source_clonage(src), taille_src) + ".log")
+    try:
+        rendre_dossier_historique_a_utilisateur()
+        with en_tant_qu_utilisateur_original():
+            os.makedirs(DOSSIER_CLONAGES, exist_ok=True)
+            if os.path.islink(DOSSIER_CLONAGES) or not os.path.isdir(DOSSIER_CLONAGES):
+                return None, f"{DOSSIER_CLONAGES} n'est pas un dossier ordinaire."
+            if os.path.islink(journal):
+                os.remove(journal)  # supprime le lien lui-même, jamais sa cible
+    except OSError as e:
+        return None, str(e)
+    return journal, None
+
+
+def lire_etat_journal_clonage(journal):
+    """Analyse un journal existant (None s'il est absent ou illisible)."""
+    try:
+        with en_tant_qu_utilisateur_original():
+            with open(journal, "r", encoding="utf-8", errors="replace") as f:
+                return analyser_journal_ddrescue(f.read())
+    except OSError:
+        return None
+
+
+def supprimer_journal_clonage(journal):
+    """Supprime un journal ; renvoie un message d'erreur ou None."""
+    try:
+        with en_tant_qu_utilisateur_original():
+            os.remove(journal)
+    except FileNotFoundError:
+        pass
+    except OSError as e:
+        return str(e)
+    return None
+
+
 def demonter_chemin(chemin_part, log_fn=None):
     erreurs = []
     r = None
@@ -4987,7 +5107,10 @@ class KClonageWindow(DialogueAvecNettoyage):
             if taille_src is not None:
                 try:
                     libre = shutil.disk_usage(dossier).free
-                    if libre < taille_src:
+                    # Une image déjà présente (reprise possible) occupe déjà
+                    # une partie de la place nécessaire.
+                    deja = os.path.getsize(dst) if os.path.isfile(dst) else 0
+                    if libre + deja < taille_src:
                         QMessageBox.critical(
                             self, "Espace insuffisant",
                             f"L'espace libre de {dossier} ({libre / 1024**3:.2f} Go) est "
@@ -5008,7 +5131,49 @@ class KClonageWindow(DialogueAvecNettoyage):
         if confirmation != QMessageBox.Yes:
             return
 
-        if type_dst == "fichier" and os.path.exists(dst):
+        journal, erreur_journal = preparer_journal_clonage(src, dst, taille_src)
+        if erreur_journal:
+            QMessageBox.critical(
+                self, "Journal impossible",
+                "Impossible de préparer le journal de clonage :\n" + erreur_journal)
+            return
+        etat = lire_etat_journal_clonage(journal)
+        decision = decision_reprise(
+            etat, type_dst == "fichier" and os.path.exists(dst), type_dst == "fichier")
+        reprise = False
+        if decision == "reprise_possible":
+            boite = QMessageBox(self)
+            boite.setIcon(QMessageBox.Question)
+            boite.setWindowTitle("Clonage interrompu retrouvé")
+            boite.setText(
+                f"Un clonage précédent de {src} vers {dst} a été interrompu :\n"
+                f"{taille_humaine(etat['recupere'])} récupérés sur "
+                f"{taille_humaine(etat['total'])}.\n\n"
+                "Reprendre là où il s'était arrêté ?")
+            bouton_reprise = boite.addButton("Reprendre", QMessageBox.AcceptRole)
+            bouton_zero = boite.addButton("Repartir de zéro", QMessageBox.DestructiveRole)
+            boite.addButton(QMessageBox.Cancel)
+            boite.setDefaultButton(bouton_reprise)
+            boite.exec_()
+            choisi = boite.clickedButton()
+            if choisi is bouton_reprise:
+                reprise = True
+            elif choisi is bouton_zero:
+                decision = "termine"  # même traitement : on efface le journal
+            else:
+                return
+        if decision in ("termine", "journal_orphelin"):
+            erreur = supprimer_journal_clonage(journal)
+            if erreur:
+                QMessageBox.critical(
+                    self, "Journal impossible",
+                    f"Impossible de supprimer l'ancien journal :\n{erreur}")
+                return
+            self.logg("Ancien journal de clonage supprimé : nouveau clonage complet.")
+        elif reprise:
+            self.logg("Reprise du clonage interrompu (journal conservé).")
+
+        if type_dst == "fichier" and os.path.exists(dst) and not reprise:
             reponse_image = QMessageBox.question(
                 self, "Image existante",
                 f"Le fichier {dst} existe déjà.\n"
@@ -5028,9 +5193,6 @@ class KClonageWindow(DialogueAvecNettoyage):
                 )
                 return
 
-        journal = os.path.expanduser(
-            f"~/karediag_ddrescue_{datetime.now().strftime('%Y%m%d_%H%M%S')}.log"
-        )
         args = prefixe_privilege() + ["ddrescue"]
         if type_dst != "fichier":
             args.append("-f")
