@@ -28,6 +28,7 @@ import shutil
 import glob
 import getpass
 import tempfile
+import traceback
 import pwd
 import time
 from datetime import datetime
@@ -2240,6 +2241,85 @@ def audit_lire_historique():
 
 def audit_charger_historique():
     return audit_lire_historique()[0]
+
+
+# ============================================================
+# KareDiag - Erreurs inattendues
+# Avec PyQt5, une exception non rattrapée dans un bouton ou un minuteur
+# ferme brutalement tout le programme, au milieu d'un clonage éventuel.
+# Ce gestionnaire l'enregistre, informe l'utilisateur, et laisse
+# l'application ouverte.
+# ============================================================
+ERREURS_LOG = os.path.join(HISTORY_DIR, "erreurs.log")
+_erreur_en_cours = False
+
+
+def formater_erreur_non_geree(exc_type, exc, tb):
+    """Texte complet d'une erreur : date, version de KareDiag, traceback."""
+    corps = "".join(traceback.format_exception(exc_type, exc, tb))
+    return (f"=== {datetime.now().strftime('%Y-%m-%d %H:%M:%S')} — "
+            f"KareDiag {VERSION_APPLICATION} ===\n{corps}\n")
+
+
+def resume_erreur(texte, lignes=12):
+    """Fin du texte d'erreur (la plus utile), pour une boîte de dialogue."""
+    tout = [l for l in texte.strip().splitlines() if l.strip()]
+    if len(tout) <= lignes:
+        return "\n".join(tout)
+    return "...\n" + "\n".join(tout[-lignes:])
+
+
+def enregistrer_erreur(texte, chemin=None, taille_max=256 * 1024):
+    """Ajoute l'erreur à ~/.karediag/erreurs.log (renouvelé au-delà de 256 Ko).
+
+    Renvoie True si l'écriture a réussi. N'échoue jamais bruyamment : un
+    gestionnaire d'erreurs qui plante ne sert à rien.
+    """
+    chemin = chemin or ERREURS_LOG
+    try:
+        rendre_dossier_historique_a_utilisateur()
+        with en_tant_qu_utilisateur_original():
+            os.makedirs(os.path.dirname(chemin), exist_ok=True)
+            try:
+                if os.path.getsize(chemin) > taille_max:
+                    os.replace(chemin, chemin + ".1")
+            except OSError:
+                pass
+            with open(chemin, "a", encoding="utf-8") as f:
+                f.write(texte)
+        return True
+    except Exception:
+        return False
+
+
+def gerer_exception_non_geree(exc_type, exc, tb):
+    """sys.excepthook de KareDiag : enregistre, informe, ne ferme rien."""
+    global _erreur_en_cours
+    if issubclass(exc_type, KeyboardInterrupt):
+        sys.__excepthook__(exc_type, exc, tb)
+        return
+    texte = formater_erreur_non_geree(exc_type, exc, tb)
+    try:
+        sys.stderr.write(texte)
+    except Exception:
+        pass
+    enregistrer_erreur(texte)
+    if _erreur_en_cours:
+        return  # une boîte est déjà ouverte : pas de cascade de fenêtres
+    _erreur_en_cours = True
+    try:
+        if QApplication.instance() is not None:
+            QMessageBox.critical(
+                None, "Erreur inattendue",
+                "Une erreur inattendue s'est produite. KareDiag reste ouvert, "
+                "mais l'action en cours a pu échouer : vérifiez son résultat "
+                "avant de continuer.\n\n"
+                f"Détails enregistrés dans :\n{ERREURS_LOG}\n\n"
+                + resume_erreur(texte))
+    except Exception:
+        pass
+    finally:
+        _erreur_en_cours = False
 
 
 def audit_mettre_de_cote_historique():
@@ -6917,6 +6997,7 @@ def installer_lanceur_et_icone():
 
 
 if __name__ == "__main__":
+    sys.excepthook = gerer_exception_non_geree
     try:
         # Authentification unique : une seule demande PolicyKit au lancement.
         # Si l'utilisateur refuse ou si l'élévation échoue, l'app continue
@@ -6938,7 +7019,6 @@ if __name__ == "__main__":
     except SystemExit:
         raise
     except Exception:
-        import traceback
         err = traceback.format_exc()
         try:
             if QApplication.instance() is None:

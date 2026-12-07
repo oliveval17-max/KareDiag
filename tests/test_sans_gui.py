@@ -531,6 +531,91 @@ class TestAbandonDesDroits(unittest.TestCase):
             self.assertEqual(os.geteuid(), 0)
 
 
+class TestErreursNonGerees(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        import contextlib as _c, traceback as _tb
+        from datetime import datetime as _dt
+        cls.kd = EnvironnementKareDiag()
+        cls.kd.env.update({"contextlib": _c, "traceback": _tb, "pwd": pwd,
+                           "datetime": _dt, "sys": __import__("sys"),
+                           "VERSION_APPLICATION": "9.9.9",
+                           "HISTORY_DIR": "/n/existe/pas"})
+        for nom in ("est_root", "uid_proprietaire_original",
+                    "en_tant_qu_utilisateur_original",
+                    "rendre_dossier_historique_a_utilisateur",
+                    "_erreur_en_cours", "formater_erreur_non_geree",
+                    "resume_erreur", "enregistrer_erreur",
+                    "gerer_exception_non_geree"):
+            cls.kd.charger(nom)
+
+    def setUp(self):
+        self.d = tempfile.mkdtemp()
+        self.log = os.path.join(self.d, "sous", "erreurs.log")
+        self.kd.env["ERREURS_LOG"] = self.log
+
+    def tearDown(self):
+        subprocess.run(["rm", "-rf", self.d], check=True)
+
+    def _erreur(self):
+        try:
+            1 / 0
+        except ZeroDivisionError:
+            import sys
+            return sys.exc_info()
+
+    def test_formatage_contient_version_et_traceback(self):
+        texte = self.kd.env["formater_erreur_non_geree"](*self._erreur())
+        self.assertIn("KareDiag 9.9.9", texte)
+        self.assertIn("ZeroDivisionError", texte)
+
+    def test_enregistrement_ajoute_et_cree_le_dossier(self):
+        f = self.kd.env["enregistrer_erreur"]
+        self.assertTrue(f("premier\n", self.log))
+        self.assertTrue(f("second\n", self.log))
+        with open(self.log) as fh:
+            self.assertEqual(fh.read(), "premier\nsecond\n")
+
+    def test_rotation_du_journal(self):
+        f = self.kd.env["enregistrer_erreur"]
+        f("x" * 50, self.log)
+        f("nouveau\n", self.log, taille_max=10)
+        self.assertTrue(os.path.exists(self.log + ".1"))
+        with open(self.log) as fh:
+            self.assertEqual(fh.read(), "nouveau\n")
+
+    def test_enregistrement_impossible_ne_leve_pas(self):
+        f = self.kd.env["enregistrer_erreur"]
+        self.assertFalse(f("x", "/proc/interdit/erreurs.log"))
+
+    def test_resume_garde_la_fin(self):
+        f = self.kd.env["resume_erreur"]
+        texte = "\n".join(f"ligne{i}" for i in range(40))
+        r = f(texte, lignes=3)
+        self.assertEqual(r, "...\nligne37\nligne38\nligne39")
+        self.assertEqual(f("a\nb"), "a\nb")
+
+    def test_gestionnaire_ne_leve_jamais_et_enregistre(self):
+        # Sans interface (pas de QApplication dans ce contexte de test), le
+        # gestionnaire doit quand même journaliser et rendre la main.
+        self.kd.env["gerer_exception_non_geree"](*self._erreur())
+        with open(self.log) as fh:
+            self.assertIn("ZeroDivisionError", fh.read())
+        self.assertFalse(self.kd.env["_erreur_en_cours"])
+
+    def test_ctrl_c_n_est_pas_avale(self):
+        import sys, io
+        appels = []
+        ancien = sys.__excepthook__
+        sys.__excepthook__ = lambda *a: appels.append(a[0])
+        try:
+            self.kd.env["gerer_exception_non_geree"](KeyboardInterrupt, KeyboardInterrupt(), None)
+        finally:
+            sys.__excepthook__ = ancien
+        self.assertEqual(appels, [KeyboardInterrupt])
+        self.assertFalse(os.path.exists(self.log))
+
+
 class TestProprietaireOriginal(unittest.TestCase):
     """Identification de l'utilisateur d'origine (chown des sorties)."""
 
