@@ -18,6 +18,7 @@
 
 import sys
 import re
+import ast
 import subprocess
 import json
 import os
@@ -1380,6 +1381,42 @@ RAILS_PAR_PUCE = {
 }
 
 
+def evaluer_expression_arithmetique(texte):
+    """Calcule une expression avec + - * / et parenthèses, SANS eval().
+
+    Renvoie un float, ou None si l'expression est invalide, trop longue
+    ou contient autre chose (puissances, appels, noms...). Un eval() même
+    filtré restait dangereux : « 9**9**9 » passait le filtre et gelait
+    l'application au démarrage.
+    """
+    if not isinstance(texte, str) or len(texte) > 200:
+        return None
+
+    def calculer(noeud):
+        if isinstance(noeud, ast.Constant) and type(noeud.value) in (int, float):
+            return float(noeud.value)
+        if isinstance(noeud, ast.UnaryOp) and isinstance(noeud.op, (ast.UAdd, ast.USub)):
+            valeur = calculer(noeud.operand)
+            return valeur if isinstance(noeud.op, ast.UAdd) else -valeur
+        if isinstance(noeud, ast.BinOp):
+            gauche = calculer(noeud.left)
+            droite = calculer(noeud.right)
+            if isinstance(noeud.op, ast.Add):
+                return gauche + droite
+            if isinstance(noeud.op, ast.Sub):
+                return gauche - droite
+            if isinstance(noeud.op, ast.Mult):
+                return gauche * droite
+            if isinstance(noeud.op, ast.Div):
+                return gauche / droite
+        raise ValueError("expression non autorisée")
+
+    try:
+        return calculer(ast.parse(texte.strip(), mode="eval").body)
+    except Exception:
+        return None
+
+
 def lire_rails_sensors3_conf(chemin="/etc/sensors3.conf"):
     """Lit une configuration lm-sensors : pour chaque section « chip "..." »,
     recueille les libellés (« label inN \"Nom\" ») et les ratios
@@ -1417,11 +1454,9 @@ def lire_rails_sensors3_conf(chemin="/etc/sensors3.conf"):
             quotient = expression.replace("@", "1")
             if not re.fullmatch(r"[0-9.()+*/ ]+", quotient):
                 continue
-            try:
-                ratio = float(eval(quotient, {"__builtins__": {}}, {}))
-            except Exception:
-                continue
-            if ratio <= 0:
+            ratio = evaluer_expression_arithmetique(quotient)
+            # Écarte aussi nan et l'infini (comparaisons fausses avec nan).
+            if ratio is None or not (0 < ratio < 1e12):
                 continue
             entree = rails_par_puce.setdefault(prefixe_courant, {}).get(m.group(1))
             libelle = entree[0] if entree else None

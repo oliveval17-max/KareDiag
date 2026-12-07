@@ -461,6 +461,8 @@ class TestSensors3Conf(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.kd = EnvironnementKareDiag()
+        cls.kd.env["ast"] = ast
+        cls.kd.charger("evaluer_expression_arithmetique")
         cls.kd.charger("lire_rails_sensors3_conf")
 
     def lire(self, contenu):
@@ -489,6 +491,29 @@ class TestSensors3Conf(unittest.TestCase):
             'chip "it8620-*"\n'
             '    compute in2 @*__import__("os"), @/1\n')
         self.assertEqual(rails, {})
+
+    def test_puissance_geante_ne_gele_plus(self):
+        # Avec l'ancien eval(), cette ligne bloquait le programme.
+        debut = time.time()
+        rails = self.lire(
+            'chip "it8620-*"\n'
+            '    compute in2 @*9**9**9**9, @/1\n')
+        self.assertEqual(rails, {})
+        self.assertLess(time.time() - debut, 2)
+
+    def test_evaluation_arithmetique(self):
+        f = self.kd.env["evaluer_expression_arithmetique"]
+        self.assertEqual(f("1*6.0"), 6.0)
+        self.assertEqual(f("(1+1.1/1)*2"), 4.2)
+        self.assertEqual(f("-1/4"), -0.25)
+        for mauvais in ("9**9", "1/0", "__import__('os')", "1 2", "", "()",
+                        "a+1", "1;2", "9" * 201, "(" * 150 + "1" + ")" * 150):
+            self.assertIsNone(f(mauvais), mauvais)
+
+    def test_ratio_nul_negatif_ou_infini_ecarte(self):
+        for expr in ("@*0", "-@*2", "@*" + "9" * 190 + "*" + "9" * 5):
+            rails = self.lire('chip "x-*"\n    compute in1 %s, @/1\n' % expr)
+            self.assertEqual(rails, {}, expr)
 
     def test_fichier_absent(self):
         f = self.kd.env["lire_rails_sensors3_conf"]
