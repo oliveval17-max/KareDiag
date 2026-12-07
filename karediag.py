@@ -2226,8 +2226,9 @@ def audit_lire_historique():
     être confondu avec un historique vide (voir audit_sauver_historique).
     """
     try:
-        with open(HISTORY_FILE, "r", encoding="utf-8") as f:
-            donnees = json.load(f)
+        with en_tant_qu_utilisateur_original():
+            with open(HISTORY_FILE, "r", encoding="utf-8") as f:
+                donnees = json.load(f)
     except FileNotFoundError:
         return [], True
     except Exception:
@@ -2245,13 +2246,44 @@ def audit_mettre_de_cote_historique():
     """Renomme un historique illisible pour le conserver au lieu de l'écraser."""
     horodatage = datetime.now().strftime("%Y%m%d_%H%M%S")
     try:
-        os.replace(HISTORY_FILE, f"{HISTORY_FILE}.corrompu-{horodatage}")
+        with en_tant_qu_utilisateur_original():
+            os.replace(HISTORY_FILE, f"{HISTORY_FILE}.corrompu-{horodatage}")
+    except OSError:
+        pass
+
+
+def rendre_dossier_historique_a_utilisateur():
+    """Rend à l'utilisateur ~/.karediag s'il appartient à root.
+
+    Les versions précédentes créaient ce dossier en root : l'utilisateur
+    ne pouvait plus y écrire hors élévation. Le parcours se fait par
+    descripteurs de fichiers, sans jamais suivre un lien symbolique :
+    un lien piégé est changé lui-même, jamais sa cible.
+    """
+    cible = uid_proprietaire_original() if est_root() else None
+    if cible is None or cible[0] == 0:
+        return
+    uid, gid = cible
+    try:
+        for _, _, _, fd_dossier in os.fwalk(HISTORY_DIR, follow_symlinks=False):
+            if os.fstat(fd_dossier).st_uid == 0:
+                os.chown(fd_dossier, uid, gid)
+            for nom in os.listdir(fd_dossier):
+                try:
+                    if os.stat(nom, dir_fd=fd_dossier,
+                               follow_symlinks=False).st_uid == 0:
+                        os.chown(nom, uid, gid, dir_fd=fd_dossier,
+                                 follow_symlinks=False)
+                except OSError:
+                    pass
     except OSError:
         pass
 
 
 def audit_sauver_historique(score, nb_critiques, nb_avertissements, fichier=None):
-    os.makedirs(HISTORY_DIR, exist_ok=True)
+    rendre_dossier_historique_a_utilisateur()
+    with en_tant_qu_utilisateur_original():
+        os.makedirs(HISTORY_DIR, exist_ok=True)
     hist, lisible = audit_lire_historique()
     if not lisible:
         audit_mettre_de_cote_historique()
@@ -2259,7 +2291,8 @@ def audit_sauver_historique(score, nb_critiques, nb_avertissements, fichier=None
                  "score": score, "critiques": nb_critiques,
                  "avertissements": nb_avertissements, "fichier": fichier})
     hist = hist[-50:]
-    ecrire_json_atomique(HISTORY_FILE, hist)
+    with en_tant_qu_utilisateur_original():
+        ecrire_json_atomique(HISTORY_FILE, hist)
     audit_nettoyer_rapports()
 
 
@@ -2274,12 +2307,14 @@ def audit_sauver_rapport_complet(resultat):
 
     Alimente la comparaison avant/après de la Zone 10.
     Renvoie le chemin du fichier JSON créé."""
-    os.makedirs(AUDITS_DIR, exist_ok=True)
+    rendre_dossier_historique_a_utilisateur()
     chemin = os.path.join(
         AUDITS_DIR,
         f"audit_{datetime.now().strftime('%Y%m%d_%H%M%S')}.json"
     )
-    ecrire_json_atomique(chemin, resultat)
+    with en_tant_qu_utilisateur_original():
+        os.makedirs(AUDITS_DIR, exist_ok=True)
+        ecrire_json_atomique(chemin, resultat)
     return chemin
 
 
@@ -2288,8 +2323,9 @@ def audit_charger_rapport(chemin):
     if not chemin or not os.path.isfile(chemin):
         return None
     try:
-        with open(chemin, "r", encoding="utf-8") as f:
-            return json.load(f)
+        with en_tant_qu_utilisateur_original():
+            with open(chemin, "r", encoding="utf-8") as f:
+                return json.load(f)
     except Exception:
         return None
 
@@ -2313,9 +2349,10 @@ def audit_nettoyer_rapports():
         if not lisible:
             return
         gardes = {e.get("fichier") for e in hist}
-        chemins = glob.glob(os.path.join(AUDITS_DIR, "audit_*.json"))
-        for chemin in rapports_audit_a_supprimer(chemins, gardes):
-            os.remove(chemin)
+        with en_tant_qu_utilisateur_original():
+            chemins = glob.glob(os.path.join(AUDITS_DIR, "audit_*.json"))
+            for chemin in rapports_audit_a_supprimer(chemins, gardes):
+                os.remove(chemin)
     except Exception:
         pass
 
@@ -6852,45 +6889,29 @@ def installer_lanceur_et_icone():
         pixmap = icone_karediag(128).pixmap(128, 128)
         if pixmap.isNull():
             return
-        dossier_icone = os.path.join(
-            base, ".local/share/icons/hicolor/128x128/apps")
-        os.makedirs(dossier_icone, exist_ok=True)
-        chemin_icone = os.path.join(dossier_icone, "karediag.png")
-        pixmap.save(chemin_icone, "PNG")
-
         chemin_script = os.path.abspath(sys.argv[0])
-        dossier_app = os.path.join(base, ".local/share/applications")
-        os.makedirs(dossier_app, exist_ok=True)
-        chemin_desktop = os.path.join(dossier_app, "karediag.desktop")
-        with open(chemin_desktop, "w", encoding="utf-8") as f:
-            f.write("[Desktop Entry]\n"
-                    "Type=Application\n"
-                    "Name=KareDiag\n"
-                    "Comment=Maintenance et diagnostic système\n"
-                    f"Exec=python3 \"{chemin_script}\"\n"
-                    f"Icon={chemin_icone}\n"
-                    "Terminal=false\n"
-                    "Categories=System;Utility;\n")
+        # Tout ce qui touche au dossier personnel se fait avec l'identité de
+        # l'utilisateur : pas de lien symbolique piégé suivi en root, et les
+        # fichiers et dossiers créés lui appartiennent d'emblée.
+        with en_tant_qu_utilisateur_original():
+            dossier_icone = os.path.join(
+                base, ".local/share/icons/hicolor/128x128/apps")
+            os.makedirs(dossier_icone, exist_ok=True)
+            chemin_icone = os.path.join(dossier_icone, "karediag.png")
+            pixmap.save(chemin_icone, "PNG")
 
-        if os.geteuid() == 0:
-            gid = pwd.getpwuid(uid).pw_gid
-            for chemin_fichier in (chemin_icone, chemin_desktop):
-                try:
-                    os.chown(chemin_fichier, uid, gid)
-                except Exception:
-                    pass
-            for chemin_cree in (dossier_icone, dossier_app):
-                courant = chemin_cree
-                while courant.startswith(base + os.sep):
-                    try:
-                        if os.stat(courant).st_uid == 0:
-                            os.chown(courant, uid, gid)
-                    except Exception:
-                        pass
-                    parent = os.path.dirname(courant)
-                    if parent == courant:
-                        break
-                    courant = parent
+            dossier_app = os.path.join(base, ".local/share/applications")
+            os.makedirs(dossier_app, exist_ok=True)
+            chemin_desktop = os.path.join(dossier_app, "karediag.desktop")
+            with open(chemin_desktop, "w", encoding="utf-8") as f:
+                f.write("[Desktop Entry]\n"
+                        "Type=Application\n"
+                        "Name=KareDiag\n"
+                        "Comment=Maintenance et diagnostic système\n"
+                        f"Exec=python3 \"{chemin_script}\"\n"
+                        f"Icon={chemin_icone}\n"
+                        "Terminal=false\n"
+                        "Categories=System;Utility;\n")
     except Exception:
         return
 
@@ -6925,6 +6946,10 @@ if __name__ == "__main__":
             QMessageBox.critical(None, "Erreur fatale KareDiag", err)
         except Exception:
             pass
-        with open(os.path.expanduser("~/karediag_erreur.txt"), "w") as f:
-            f.write(err)
+        try:
+            with en_tant_qu_utilisateur_original():
+                with open(os.path.expanduser("~/karediag_erreur.txt"), "w") as f:
+                    f.write(err)
+        except Exception:
+            pass
         sys.exit(1)

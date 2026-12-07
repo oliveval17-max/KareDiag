@@ -311,8 +311,12 @@ class TestHistoriqueAudit(unittest.TestCase):
         cls.kd = EnvironnementKareDiag()
         import json as _json
         import tempfile as _tempfile
-        cls.kd.env.update({"json": _json, "tempfile": _tempfile})
-        for nom in ("audit_lire_historique", "ecrire_json_atomique",
+        import contextlib as _contextlib
+        cls.kd.env.update({"json": _json, "tempfile": _tempfile,
+                           "contextlib": _contextlib, "pwd": pwd})
+        for nom in ("est_root", "uid_proprietaire_original",
+                    "en_tant_qu_utilisateur_original",
+                    "audit_lire_historique", "ecrire_json_atomique",
                     "rapports_audit_a_supprimer"):
             cls.kd.charger(nom)
 
@@ -381,7 +385,8 @@ class TestAbandonDesDroits(unittest.TestCase):
         cls.kd = EnvironnementKareDiag()
         cls.kd.env.update({"pwd": pwd, "contextlib": _contextlib})
         for nom in ("est_root", "uid_proprietaire_original",
-                    "en_tant_qu_utilisateur_original"):
+                    "en_tant_qu_utilisateur_original",
+                    "rendre_dossier_historique_a_utilisateur"):
             cls.kd.charger(nom)
         cls.cm = staticmethod(cls.kd.env["en_tant_qu_utilisateur_original"])
         cls.uid = 65534  # nobody
@@ -448,6 +453,77 @@ class TestAbandonDesDroits(unittest.TestCase):
         os.environ.pop("SUDO_UID", None)
         with self.cm():
             self.assertEqual(os.geteuid(), 0)
+
+    def _arbre_root(self):
+        racine = os.path.join(self.d, "karediag_root")
+        os.makedirs(os.path.join(racine, "audits"))
+        for rel in ("audit_history.json", "audits/audit_1.json"):
+            with open(os.path.join(racine, rel), "w") as f:
+                f.write("[]")
+        os.symlink(self.secret, os.path.join(racine, "lien_piege"))
+        return racine
+
+    def test_migration_rend_le_dossier_sans_suivre_les_liens(self):
+        racine = self._arbre_root()
+        self.kd.env["HISTORY_DIR"] = racine
+        self.kd.env["rendre_dossier_historique_a_utilisateur"]()
+        for rel in ("", "audit_history.json", "audits", "audits/audit_1.json"):
+            self.assertEqual(os.stat(os.path.join(racine, rel)).st_uid, self.uid, rel)
+        # La cible du lien piégé (fichier root) n'a pas bougé.
+        self.assertEqual(os.stat(self.secret).st_uid, 0)
+
+    def test_migration_ignore_un_dossier_qui_est_un_lien(self):
+        racine = self._arbre_root()
+        lien = os.path.join(self.d, "karediag_lien")
+        os.symlink(racine, lien)
+        self.kd.env["HISTORY_DIR"] = lien
+        self.kd.env["rendre_dossier_historique_a_utilisateur"]()
+        self.assertEqual(os.stat(racine).st_uid, 0)
+        self.assertEqual(os.stat(os.path.join(racine, "audit_history.json")).st_uid, 0)
+
+    def test_migration_sans_effet_hors_pkexec(self):
+        racine = self._arbre_root()
+        del os.environ["PKEXEC_UID"]
+        os.environ.pop("SUDO_UID", None)
+        self.kd.env["HISTORY_DIR"] = racine
+        self.kd.env["rendre_dossier_historique_a_utilisateur"]()
+        self.assertEqual(os.stat(racine).st_uid, 0)
+
+    def _charger_audit(self):
+        import contextlib as _c, glob as _g, json as _j, tempfile as _t
+        from datetime import datetime as _dt
+        self.kd.env.update({"contextlib": _c, "glob": _g, "json": _j,
+                            "tempfile": _t, "datetime": _dt})
+        for nom in ("ecrire_json_atomique", "audit_lire_historique",
+                    "audit_mettre_de_cote_historique",
+                    "rapports_audit_a_supprimer", "audit_nettoyer_rapports",
+                    "audit_sauver_historique", "audit_sauver_rapport_complet"):
+            self.kd.charger(nom)
+        racine = os.path.join(self.d, "karediag_root")
+        os.makedirs(racine)  # ancien dossier créé par root
+        self.kd.env.update({
+            "HISTORY_DIR": racine,
+            "HISTORY_FILE": os.path.join(racine, "audit_history.json"),
+            "AUDITS_DIR": os.path.join(racine, "audits")})
+        return racine
+
+    def test_audit_complet_sous_utilisateur_apres_ancienne_install(self):
+        racine = self._charger_audit()
+        chemin = self.kd.env["audit_sauver_rapport_complet"]({"score": 90})
+        self.kd.env["audit_sauver_historique"](90, 0, 1, chemin)
+        for rel in ("", "audit_history.json", "audits", os.path.relpath(chemin, racine)):
+            self.assertEqual(os.stat(os.path.join(racine, rel)).st_uid, self.uid, rel)
+        self.assertEqual(os.geteuid(), 0)
+
+    def test_audit_ne_suit_pas_un_lien_piege(self):
+        racine = self._charger_audit()
+        os.symlink(self.secret, os.path.join(racine, "audit_history.json"))
+        # Le lien pointe vers un fichier root illisible : lecture refusée, donc
+        # « illisible » ; l'historique est mis de côté, jamais écrit à travers.
+        self.kd.env["audit_sauver_historique"](50, 1, 0, None)
+        with open(self.secret) as f:
+            self.assertEqual(f.read(), "ORIGINAL\n")
+        self.assertEqual(os.geteuid(), 0)
 
     def test_utilisateur_root_aucun_effet(self):
         os.environ["PKEXEC_UID"] = "0"
