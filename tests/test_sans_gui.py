@@ -238,6 +238,27 @@ class TestProtectionDisques(unittest.TestCase):
         self.assertEqual(self.f("/run/live/medium/"), ["/run/live/medium"])
 
 
+class TestMontageLectureSeule(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.kd = EnvironnementKareDiag()
+        cls.f = staticmethod(cls.kd.charger("options_montage_lecture_seule"))
+
+    def test_ext_sans_rejeu_du_journal(self):
+        self.assertEqual(self.f("ext4"), "ro,noload")
+        self.assertEqual(self.f("ext3"), "ro,noload")
+
+    def test_xfs_sans_recuperation(self):
+        self.assertEqual(self.f("xfs"), "ro,norecovery")
+
+    def test_autres_systemes_et_inconnu(self):
+        for fs in ("ntfs", "vfat", "exfat", "btrfs", "", None):
+            self.assertEqual(self.f(fs), "ro", fs)
+
+    def test_casse_et_espaces_ignores(self):
+        self.assertEqual(self.f(" EXT4\n"), "ro,noload")
+
+
 class TestProprietaireOriginal(unittest.TestCase):
     """Identification de l'utilisateur d'origine (chown des sorties)."""
 

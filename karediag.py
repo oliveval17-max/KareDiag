@@ -2387,6 +2387,36 @@ CORBEILLES_EXCLUES = {
 POINT_MONTAGE_SAUVETAGE = "/mnt/karediag_sauvetage"
 
 
+def options_montage_lecture_seule(fstype):
+    """Options de « mount » pour une lecture VRAIMENT sans écriture.
+
+    « -o ro » seul ne suffit pas : ext3/ext4 rejoue son journal au montage
+    et XFS rejoue son log, ce qui ÉCRIT sur un disque peut-être mourant.
+    « noload » (ext) et « norecovery » (xfs) l'en empêchent.
+    """
+    fstype = (fstype or "").strip().lower()
+    if fstype in ("ext3", "ext4"):
+        return "ro,noload"
+    if fstype == "xfs":
+        return "ro,norecovery"
+    return "ro"
+
+
+def fstype_de(chemin_bloc):
+    """Type de système de fichiers d'un périphérique (ou None)."""
+    try:
+        res = subprocess.run(
+            ["lsblk", "-rno", "FSTYPE", chemin_bloc],
+            capture_output=True, text=True, timeout=15
+        )
+        for ligne in res.stdout.splitlines():
+            if ligne.strip():
+                return ligne.strip()
+    except Exception:
+        pass
+    return None
+
+
 def normaliser_extensions(texte):
     """Transforme un texte libre ("jpg, PNG; heic") en ensemble {".jpg", ".png", ".heic"}."""
     extensions = set()
@@ -4885,6 +4915,7 @@ class KSauvetageWindow(QDialog):
         self.racine_recherche = None
         self.arret = False
         self.point_montage_karediag = None
+        self.dev_mis_en_ro = None
 
         self.setStyleSheet("""
             QDialog { background-color: #181a1f; }
@@ -5113,11 +5144,29 @@ class KSauvetageWindow(QDialog):
             self.logg("mkdir échoué : " + r_mkdir.stderr.strip())
             QMessageBox.critical(self, "Montage impossible", r_mkdir.stderr.strip() or "mkdir a échoué.")
             return
+        # Verrou au niveau du noyau : plus aucune écriture possible sur ce
+        # périphérique tant que KareDiag ne le relâche pas (démontage).
+        r_get = subprocess.run(
+            prefixe_privilege() + ["blockdev", "--getro", dev],
+            capture_output=True, text=True
+        )
+        if r_get.returncode == 0 and r_get.stdout.strip() == "0":
+            r_set = subprocess.run(
+                prefixe_privilege() + ["blockdev", "--setro", dev],
+                capture_output=True, text=True
+            )
+            if r_set.returncode == 0:
+                self.dev_mis_en_ro = dev
+                self.logg(f"{dev} verrouillé en lecture seule (noyau).")
+            else:
+                self.logg("blockdev --setro impossible : " + r_set.stderr.strip())
+        options = options_montage_lecture_seule(fstype_de(dev))
         r_mount = subprocess.run(
-            prefixe_privilege() + ["mount", "-o", "ro", dev, POINT_MONTAGE_SAUVETAGE],
+            prefixe_privilege() + ["mount", "-o", options, dev, POINT_MONTAGE_SAUVETAGE],
             capture_output=True, text=True
         )
         if r_mount.returncode != 0:
+            self.liberer_verrou_lecture_seule()
             self.logg("mount échoué : " + r_mount.stderr.strip())
             QMessageBox.critical(
                 self, "Montage impossible",
@@ -5132,6 +5181,20 @@ class KSauvetageWindow(QDialog):
         self.lbl_montage.setText(f"✅ {POINT_MONTAGE_SAUVETAGE} (lecture seule)")
         self.logg(f"{dev} monté en lecture seule sur {POINT_MONTAGE_SAUVETAGE}.")
 
+    def liberer_verrou_lecture_seule(self):
+        """Rend le périphérique inscriptible s'il a été verrouillé par KareDiag."""
+        if not self.dev_mis_en_ro:
+            return
+        r = subprocess.run(
+            prefixe_privilege() + ["blockdev", "--setrw", self.dev_mis_en_ro],
+            capture_output=True, text=True
+        )
+        if r.returncode == 0:
+            self.logg(f"{self.dev_mis_en_ro} : verrou lecture seule levé.")
+        else:
+            self.logg("blockdev --setrw impossible : " + r.stderr.strip())
+        self.dev_mis_en_ro = None
+
     def demonter(self):
         dev = self.source_selectionnee()
         if self.point_montage_karediag:
@@ -5143,6 +5206,7 @@ class KSauvetageWindow(QDialog):
                 self.logg(f"{self.point_montage_karediag} démonté.")
                 subprocess.run(prefixe_privilege() + ["rmdir", self.point_montage_karediag],
                                capture_output=True, text=True)
+                self.liberer_verrou_lecture_seule()
                 self.lbl_montage.setText("")
             else:
                 self.logg("Démontage impossible : " + r.stderr.strip())
