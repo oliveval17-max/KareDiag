@@ -21,7 +21,7 @@ MODULE = os.path.join(RACINE, "karediag.py")
 
 def symbole(arbre, nom):
     for noeud in arbre.body:
-        if isinstance(noeud, ast.FunctionDef) and noeud.name == nom:
+        if isinstance(noeud, (ast.FunctionDef, ast.ClassDef)) and noeud.name == nom:
             return noeud
         if (isinstance(noeud, ast.Assign)
                 and isinstance(noeud.targets[0], ast.Name)
@@ -44,6 +44,19 @@ class EnvironnementKareDiag:
             exec(compile(ast.Module(body=[noeud], type_ignores=[]),
                          nom, "exec"), self.env)
         return self.env[nom]
+
+
+def methode_de_classe(env_kd, classe, nom):
+    """Extrait une méthode d'une classe du module (sans importer Qt)."""
+    for noeud in env_kd.arbre.body:
+        if isinstance(noeud, ast.ClassDef) and noeud.name == classe:
+            for m in noeud.body:
+                if isinstance(m, ast.FunctionDef) and m.name == nom:
+                    espace = dict(env_kd.env)
+                    exec(compile(ast.Module(body=[m], type_ignores=[]),
+                                 f"{classe}.{nom}", "exec"), espace)
+                    return espace[nom]
+    raise AssertionError(f"Méthode introuvable : {classe}.{nom}")
 
 
 class TestCompilation(unittest.TestCase):
@@ -614,6 +627,152 @@ class TestErreursNonGerees(unittest.TestCase):
             sys.__excepthook__ = ancien
         self.assertEqual(appels, [KeyboardInterrupt])
         self.assertFalse(os.path.exists(self.log))
+
+
+class _FauxQProcess:
+    NotRunning, Starting, Running = 0, 1, 2
+    FailedToStart, Crashed = 0, 1
+
+    def __init__(self, etat=2):
+        self.etat = etat
+        self.appels = []
+
+    def state(self):
+        return self.etat
+
+    def terminate(self):
+        self.appels.append("terminate")
+
+    def kill(self):
+        self.appels.append("kill")
+
+    def waitForFinished(self, ms):
+        self.appels.append("wait")
+        return False
+
+
+class _Bouton:
+    def __init__(self):
+        self.actif = None
+
+    def setEnabled(self, v):
+        self.actif = v
+
+
+class TestFermetureEtEchecDeDemarrage(unittest.TestCase):
+    """Fenêtres : fermeture par Échap, et reprise après FailedToStart."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.kd = EnvironnementKareDiag()
+        cls.appels = []
+
+        class FauxDialogue:
+            def done(self, resultat):
+                FauxDialogue.dernier = resultat
+
+        cls.FauxDialogue = FauxDialogue
+        cls.avertissements = []
+
+        class FauxMessageBox:
+            @staticmethod
+            def warning(*args):
+                TestFermetureEtEchecDeDemarrage.avertissements.append(args[1])
+
+        cls.kd.env.update({"QDialog": FauxDialogue, "QProcess": _FauxQProcess,
+                           "QMessageBox": FauxMessageBox})
+        cls.kd.charger("DialogueAvecNettoyage")
+        cls.kd.charger("arreter_outil_fermeture")
+
+    def setUp(self):
+        self.avertissements.clear()
+
+    def test_echap_declenche_le_nettoyage(self):
+        Base = self.kd.env["DialogueAvecNettoyage"]
+        journal = []
+
+        class Fenetre(Base):
+            def nettoyer_a_la_fermeture(self):
+                journal.append("nettoye")
+
+        Fenetre().done(0)  # Échap → reject() → done()
+        self.assertEqual(journal, ["nettoye"])
+        self.assertEqual(self.FauxDialogue.dernier, 0)
+
+    def test_croix_declenche_le_nettoyage_et_accepte(self):
+        Base = self.kd.env["DialogueAvecNettoyage"]
+        journal = []
+
+        class Fenetre(Base):
+            def nettoyer_a_la_fermeture(self):
+                journal.append("nettoye")
+
+        class Evenement:
+            accepte = False
+
+            def accept(self):
+                self.accepte = True
+
+        evt = Evenement()
+        Fenetre().closeEvent(evt)
+        self.assertEqual(journal, ["nettoye"])
+        self.assertTrue(evt.accepte)
+
+    def test_outil_deja_arrete_n_est_pas_retue(self):
+        f = self.kd.env["arreter_outil_fermeture"]
+        arrete = _FauxQProcess(etat=0)
+        f(arrete, "PhotoRec")
+        self.assertEqual(arrete.appels, [])
+        actif = _FauxQProcess(etat=2)
+        f(actif, "PhotoRec")
+        self.assertEqual(actif.appels, ["terminate", "wait", "kill", "wait"])
+
+    def _fenetre(self, **attributs):
+        class Fenetre:
+            def __init__(self):
+                self.journal = []
+                for k, v in attributs.items():
+                    setattr(self, k, v)
+
+            def logg(self, texte):
+                self.journal.append(texte)
+
+        return Fenetre()
+
+    def test_photorec_ne_demarre_pas_boutons_rendus(self):
+        f = methode_de_classe(self.kd, "KRecuperationWindow", "erreur_processus")
+        fen = self._fenetre(process=object(), btn_photorec=_Bouton(), btn_arreter=_Bouton())
+        f(fen, _FauxQProcess.FailedToStart)
+        self.assertIsNone(fen.process)
+        self.assertTrue(fen.btn_photorec.actif)
+        self.assertFalse(fen.btn_arreter.actif)
+        self.assertEqual(len(self.avertissements), 1)
+
+    def test_photorec_autre_erreur_ne_touche_pas_aux_boutons(self):
+        f = methode_de_classe(self.kd, "KRecuperationWindow", "erreur_processus")
+        courant = object()
+        fen = self._fenetre(process=courant, btn_photorec=_Bouton(), btn_arreter=_Bouton())
+        f(fen, _FauxQProcess.Crashed)  # « finished » suivra et fera le ménage
+        self.assertIs(fen.process, courant)
+        self.assertIsNone(fen.btn_photorec.actif)
+        self.assertEqual(self.avertissements, [])
+
+    def test_ddrescue_ne_demarre_pas_boutons_rendus(self):
+        f = methode_de_classe(self.kd, "KClonageWindow", "erreur_processus")
+        fen = self._fenetre(process=object(), btn_lancer=_Bouton(),
+                            btn_arreter=_Bouton(), combo_mode=_Bouton())
+        f(fen, _FauxQProcess.FailedToStart)
+        self.assertIsNone(fen.process)
+        self.assertTrue(fen.btn_lancer.actif)
+        self.assertFalse(fen.btn_arreter.actif)
+        self.assertTrue(fen.combo_mode.actif)
+
+    def test_empreinte_ne_demarre_pas_bouton_rendu(self):
+        f = methode_de_classe(self.kd, "KClonageWindow", "erreur_empreinte")
+        fen = self._fenetre(process_empreinte=object(), btn_verif_empreinte=_Bouton())
+        f(fen, _FauxQProcess.FailedToStart)
+        self.assertIsNone(fen.process_empreinte)
+        self.assertTrue(fen.btn_verif_empreinte.actif)
 
 
 class TestProprietaireOriginal(unittest.TestCase):

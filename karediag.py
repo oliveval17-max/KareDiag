@@ -679,7 +679,29 @@ class KMAJWindow(QDialog):
 # KareDiag - Zone 12 : journal d'exécution direct (journalctl)
 # Affichage en temps réel avec filtres, priorités et export.
 # ============================================================
-class KJournalWindow(QDialog):
+class DialogueAvecNettoyage(QDialog):
+    """Fenêtre qui arrête ses outils à la fermeture, quelle que soit la façon.
+
+    Qt n'appelle closeEvent que si la fenêtre est fermée par la croix. La
+    touche Échap, elle, passe par reject() → done() et laisse les outils
+    (PhotoRec, ddrescue, badblocks...) tourner en tâche de fond, en root,
+    dans une fenêtre devenue invisible. Les sous-classes définissent
+    nettoyer_a_la_fermeture(), qui doit pouvoir être appelée deux fois.
+    """
+
+    def nettoyer_a_la_fermeture(self):
+        pass
+
+    def done(self, resultat):
+        self.nettoyer_a_la_fermeture()
+        super().done(resultat)
+
+    def closeEvent(self, event):
+        self.nettoyer_a_la_fermeture()
+        event.accept()
+
+
+class KJournalWindow(DialogueAvecNettoyage):
     """Zone 12 : suivi en direct du journal système via journalctl."""
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -920,9 +942,8 @@ class KJournalWindow(QDialog):
             QMessageBox.critical(self, "Erreur",
                                  f"Erreur lors de l'enregistrement :\n{e}")
 
-    def closeEvent(self, event):
+    def nettoyer_a_la_fermeture(self):
         self.arreter_suivi()
-        event.accept()
 
 
 # ============================================================
@@ -1733,7 +1754,7 @@ def capteurs_depuis_sensors(texte=None):
 # KareDiag - Zone 15 (fenêtre) : surveillance des capteurs et
 # vitesse du CPU en temps réel (tableau complet + export CSV)
 # ============================================================
-class KCapteursWindow(QDialog):
+class KCapteursWindow(DialogueAvecNettoyage):
     """Zone 15 : mesures en direct des fréquences CPU, de la charge,
     des capteurs de la carte mère (températures, ventilateurs, tensions,
     courants, puissances) et du GPU NVIDIA via nvidia-smi."""
@@ -1960,12 +1981,11 @@ class KCapteursWindow(QDialog):
             QMessageBox.critical(self, "Erreur",
                                  f"Erreur lors de l'export :\n{e}")
 
-    def closeEvent(self, event):
+    def nettoyer_a_la_fermeture(self):
         self.timer_capteurs.stop()
         self.btn_capteurs.setText("▶ Démarrer la surveillance")
         self.lbl_capteurs_etat.setText("Surveillance arrêtée.")
         self.lbl_capteurs_etat.setStyleSheet("color: #606b7d; font-style: italic;")
-        event.accept()
 
 
 # KareDiag - Audit global : score de santé, recommandations,
@@ -3692,7 +3712,7 @@ class KAuditCompareWindow(QDialog):
             QMessageBox.critical(self, "Erreur", f"Erreur lors de l'export de la comparaison :\n{e}")
 
 
-class KOutilsDisquesWindow(QDialog):
+class KOutilsDisquesWindow(DialogueAvecNettoyage):
     """Zone 5 avancée : fsck, test de surface, TRIM et attributs NVMe.
 
     Vérification = lecture seule. Réparation = partition démontée +
@@ -4260,6 +4280,11 @@ class KOutilsDisquesWindow(QDialog):
             self.log("Interruption demandée par l'utilisateur...")
             self.process.kill()
 
+    def nettoyer_a_la_fermeture(self):
+        if self.process is not None:
+            self.fin_callback = None
+            arreter_outil_fermeture(self.process, "L'outil en cours", log_fn=self.log)
+
 
 def arreter_outil_fermeture(processus, nom, log_fn=None):
     """Arrête un outil lancé (QProcess) à la fermeture de sa fenêtre.
@@ -4269,7 +4294,7 @@ def arreter_outil_fermeture(processus, nom, log_fn=None):
     outil lancé en root (photorec, ddrescue) peut survivre à la fenêtre
     et continuer en tâche de fond, orphelin.
     """
-    if processus is None:
+    if processus is None or processus.state() == QProcess.NotRunning:
         return
     processus.terminate()
     if not processus.waitForFinished(3000):
@@ -4279,7 +4304,7 @@ def arreter_outil_fermeture(processus, nom, log_fn=None):
         processus.waitForFinished(1000)
 
 
-class KRecuperationWindow(QDialog):
+class KRecuperationWindow(DialogueAvecNettoyage):
     """Zone 3 : récupération de données (PhotoRec non-interactif, TestDisk)."""
 
     def __init__(self, parent=None, disque_courant=None):
@@ -4587,6 +4612,19 @@ class KRecuperationWindow(QDialog):
 
     def erreur_processus(self, erreur):
         self.logg(f"Erreur de processus : {erreur}")
+        if erreur == QProcess.FailedToStart:
+            # Le processus n'a jamais démarré : « finished » ne sera pas émis,
+            # il faut donc rendre la main nous-mêmes.
+            self.process = None
+            self.btn_photorec.setEnabled(True)
+            self.btn_arreter.setEnabled(False)
+            self.logg("PhotoRec n'a pas pu démarrer (outil absent, ou "
+                      "autorisation refusée).")
+            QMessageBox.warning(
+                self, "Démarrage impossible",
+                "PhotoRec n'a pas pu démarrer.\n"
+                "Vérifiez que le paquet testdisk est installé et que "
+                "l'authentification administrateur n'a pas été refusée.")
 
     def arreter(self):
         if self.process is not None:
@@ -4599,14 +4637,13 @@ class KRecuperationWindow(QDialog):
             self.logg("PhotoRec ne répond pas : arrêt forcé.")
             self.process.kill()
 
-    def closeEvent(self, event):
+    def nettoyer_a_la_fermeture(self):
         if self.process is not None:
             self.logg("Fermeture de la fenêtre : arrêt de PhotoRec...")
             arreter_outil_fermeture(self.process, "PhotoRec", log_fn=self.logg)
-        event.accept()
 
 
-class KClonageWindow(QDialog):
+class KClonageWindow(DialogueAvecNettoyage):
     """Zone 4 : clonage de disques et de partitions via ddrescue."""
 
     MODES = {
@@ -5050,6 +5087,26 @@ class KClonageWindow(QDialog):
 
     def erreur_processus(self, erreur):
         self.logg(f"Erreur de processus : {erreur}")
+        if erreur == QProcess.FailedToStart:
+            # « finished » ne sera pas émis : on rend la main nous-mêmes.
+            self.process = None
+            self.btn_lancer.setEnabled(True)
+            self.btn_arreter.setEnabled(False)
+            self.combo_mode.setEnabled(True)
+            self.logg("ddrescue n'a pas pu démarrer (outil absent, ou "
+                      "autorisation refusée).")
+            QMessageBox.warning(
+                self, "Démarrage impossible",
+                "ddrescue n'a pas pu démarrer.\n"
+                "Vérifiez que le paquet gddrescue est installé et que "
+                "l'authentification administrateur n'a pas été refusée.")
+
+    def erreur_empreinte(self, erreur):
+        self.logg(f"Erreur du calcul d'empreinte : {erreur}")
+        if erreur == QProcess.FailedToStart:
+            self.process_empreinte = None
+            self.btn_verif_empreinte.setEnabled(True)
+            self.logg("sha256sum n'a pas pu démarrer.")
 
     def arreter(self):
         if self.process is not None:
@@ -5095,7 +5152,7 @@ class KClonageWindow(QDialog):
         self.process_empreinte = QProcess(self)
         self.process_empreinte.setProcessChannelMode(QProcess.MergedChannels)
         self.process_empreinte.finished.connect(self.empreinte_terminee)
-        self.process_empreinte.errorOccurred.connect(self.erreur_processus)
+        self.process_empreinte.errorOccurred.connect(self.erreur_empreinte)
         self.process_empreinte.start(args[0], args[1:])
         self.btn_verif_empreinte.setEnabled(False)
         if chemin_reference:
@@ -5175,20 +5232,19 @@ class KClonageWindow(QDialog):
                 "L'image a été corrompue ou modifiée depuis l'enregistrement.\n"
                 "Ne l'utilisez pas pour une restauration.")
 
-    def closeEvent(self, event):
+    def nettoyer_a_la_fermeture(self):
         if self.process is not None:
             self.logg("Fermeture de la fenêtre : arrêt de ddrescue (le journal permet la reprise)...")
             arreter_outil_fermeture(self.process, "ddrescue", log_fn=self.logg)
         if self.process_empreinte is not None:
             arreter_outil_fermeture(self.process_empreinte, "Le calcul d'empreinte", log_fn=self.logg)
-        event.accept()
 
 
 # ============================================================
 # KareDiag - Fenêtre de sauvetage de documents (Zone 17)
 # Recherche par formats et copie vers un disque annexe.
 # ============================================================
-class KSauvetageWindow(QDialog):
+class KSauvetageWindow(DialogueAvecNettoyage):
     """Zone 17 : récupération des documents d'un disque fatigué."""
 
     def __init__(self, parent=None, disque_courant=None):
@@ -5760,11 +5816,10 @@ class KSauvetageWindow(QDialog):
         except Exception as e:
             self.logg(f"⚠ Rapport non écrit : {e}")
 
-    def closeEvent(self, event):
+    def nettoyer_a_la_fermeture(self):
         self.arret = True
         if self.process_recherche is not None:
             self.process_recherche.kill()
-        event.accept()
 
 
 # ============================================================
