@@ -19,6 +19,7 @@
 import sys
 import re
 import ast
+import contextlib
 import subprocess
 import json
 import os
@@ -111,6 +112,45 @@ def rendre_proprietaire(chemin, log_fn=None):
     except OSError as e:
         if log_fn:
             log_fn(f"chown impossible : {e}")
+
+
+@contextlib.contextmanager
+def en_tant_qu_utilisateur_original():
+    """Abandonne temporairement les droits root pour écrire chez l'utilisateur.
+
+    KareDiag tourne en root (pkexec). Écrit en root dans le dossier
+    personnel, un fichier suit les liens symboliques : un programme
+    malveillant de l'utilisateur pourrait y placer un lien vers un fichier
+    système, qui serait alors écrasé. Dans ce bloc, le processus agit avec
+    l'identité de l'utilisateur d'origine : ses fichiers lui appartiennent
+    dès leur création, et un lien piégé donne « Permission refusée ».
+
+    Sans effet si KareDiag n'est pas root ou si l'utilisateur d'origine est
+    inconnu (ou est root lui-même). Les droits root sont toujours restaurés
+    en sortie, même en cas d'erreur.
+    """
+    cible = uid_proprietaire_original() if est_root() else None
+    if cible is None or cible[0] == 0:
+        yield
+        return
+    uid, gid = cible
+    anciens_groupes = os.getgroups()
+    try:
+        os.initgroups(pwd.getpwuid(uid).pw_name, gid)
+        os.setegid(gid)
+        os.seteuid(uid)
+    except BaseException:
+        # Abandon incomplet : on revient à root, puis on signale l'échec.
+        os.seteuid(0)
+        os.setegid(0)
+        os.setgroups(anciens_groupes)
+        raise
+    try:
+        yield
+    finally:
+        os.seteuid(0)
+        os.setegid(0)
+        os.setgroups(anciens_groupes)
 
 
 def dossier_cree_par_dialogue(chemin, instant_avant):

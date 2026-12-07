@@ -371,6 +371,90 @@ class TestHistoriqueAudit(unittest.TestCase):
         self.assertEqual(a_supprimer, chemins[1:4])
 
 
+@unittest.skipUnless(os.geteuid() == 0, "nécessite d'être root (test réel des droits)")
+class TestAbandonDesDroits(unittest.TestCase):
+    """en_tant_qu_utilisateur_original : vrai abandon puis restauration de root."""
+
+    @classmethod
+    def setUpClass(cls):
+        import contextlib as _contextlib
+        cls.kd = EnvironnementKareDiag()
+        cls.kd.env.update({"pwd": pwd, "contextlib": _contextlib})
+        for nom in ("est_root", "uid_proprietaire_original",
+                    "en_tant_qu_utilisateur_original"):
+            cls.kd.charger(nom)
+        cls.cm = staticmethod(cls.kd.env["en_tant_qu_utilisateur_original"])
+        cls.uid = 65534  # nobody
+
+    def setUp(self):
+        self.d = tempfile.mkdtemp()
+        os.chmod(self.d, 0o755)
+        os.chown(self.d, self.uid, self.uid)
+        self.secret = os.path.join(self.d, "..", f"secret_root_{os.getpid()}.txt")
+        self.secret = os.path.abspath(self.secret)
+        with open(self.secret, "w") as f:
+            f.write("ORIGINAL\n")
+        os.chmod(self.secret, 0o600)
+        self.ancien_env = os.environ.get("PKEXEC_UID")
+        os.environ["PKEXEC_UID"] = str(self.uid)
+
+    def tearDown(self):
+        if self.ancien_env is None:
+            os.environ.pop("PKEXEC_UID", None)
+        else:
+            os.environ["PKEXEC_UID"] = self.ancien_env
+        os.seteuid(0)
+        subprocess.run(["rm", "-rf", self.d, self.secret], check=True)
+
+    def test_identite_changee_puis_restauree(self):
+        with self.cm():
+            self.assertEqual(os.geteuid(), self.uid)
+            self.assertEqual(os.getegid(), self.uid)
+        self.assertEqual(os.geteuid(), 0)
+        self.assertEqual(os.getegid(), 0)
+
+    def test_fichier_cree_appartient_a_l_utilisateur(self):
+        chemin = os.path.join(self.d, "mon_fichier.txt")
+        with self.cm():
+            with open(chemin, "w") as f:
+                f.write("x")
+        self.assertEqual(os.stat(chemin).st_uid, self.uid)
+
+    def test_lien_symbolique_piege_refuse(self):
+        lien = os.path.join(self.d, "karediag_erreur.txt")
+        os.symlink(self.secret, lien)
+        with self.cm():
+            with self.assertRaises(PermissionError):
+                with open(lien, "w") as f:
+                    f.write("ECRASE")
+        with open(self.secret) as f:
+            self.assertEqual(f.read(), "ORIGINAL\n")
+
+    def test_root_restaure_apres_exception(self):
+        with self.assertRaises(ValueError):
+            with self.cm():
+                raise ValueError("boum")
+        self.assertEqual(os.geteuid(), 0)
+        self.assertEqual(os.getegid(), 0)
+
+    def test_groupes_restaures(self):
+        avant = sorted(os.getgroups())
+        with self.cm():
+            pass
+        self.assertEqual(sorted(os.getgroups()), avant)
+
+    def test_sans_pkexec_uid_aucun_effet(self):
+        del os.environ["PKEXEC_UID"]
+        os.environ.pop("SUDO_UID", None)
+        with self.cm():
+            self.assertEqual(os.geteuid(), 0)
+
+    def test_utilisateur_root_aucun_effet(self):
+        os.environ["PKEXEC_UID"] = "0"
+        with self.cm():
+            self.assertEqual(os.geteuid(), 0)
+
+
 class TestProprietaireOriginal(unittest.TestCase):
     """Identification de l'utilisateur d'origine (chown des sorties)."""
 
