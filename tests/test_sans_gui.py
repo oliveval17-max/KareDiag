@@ -918,6 +918,22 @@ class TestJournalDdrescue(unittest.TestCase):
             self.assertEqual(fh.read(), "A")
 
 
+class TestOrdreDuClonage(unittest.TestCase):
+    def test_demontage_apres_la_confirmation(self):
+        """Annuler à la confirmation ne doit rien démonter."""
+        with open(MODULE, encoding="utf-8") as f:
+            arbre = ast.parse(f.read())
+        for noeud in arbre.body:
+            if isinstance(noeud, ast.ClassDef) and noeud.name == "KClonageWindow":
+                for m in noeud.body:
+                    if isinstance(m, ast.FunctionDef) and m.name == "lancer_clonage":
+                        source = ast.unparse(m)
+                        self.assertLess(source.index("Confirmation critique"),
+                                        source.index("demonter_destination"))
+                        return
+        self.fail("lancer_clonage introuvable")
+
+
 class TestProprietaireOriginal(unittest.TestCase):
     """Identification de l'utilisateur d'origine (chown des sorties)."""
 

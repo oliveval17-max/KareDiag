@@ -5094,14 +5094,6 @@ class KClonageWindow(DialogueAvecNettoyage):
                     "(clé Live).\nClonage refusé."
                 )
                 return
-            erreurs = demonter_destination(dst, log_fn=self.logg)
-            if erreurs:
-                QMessageBox.critical(
-                    self, "Opération interdite",
-                    "Impossible de démonter la destination :\n" + "\n".join(erreurs)
-                    + "\n\nClonage annulé."
-                )
-                return
         else:
             dossier = os.path.dirname(dst) or "."
             if taille_src is not None:
@@ -5193,6 +5185,18 @@ class KClonageWindow(DialogueAvecNettoyage):
                 )
                 return
 
+        if type_dst != "fichier":
+            # Démontage seulement maintenant : après la confirmation et les
+            # questions de reprise, pour qu'un « Annuler » ne laisse rien
+            # de modifié sur la destination.
+            erreurs = demonter_destination(dst, log_fn=self.logg)
+            if erreurs:
+                QMessageBox.critical(
+                    self, "Opération interdite",
+                    "Impossible de démonter la destination :\n" + "\n".join(erreurs)
+                    + "\n\nClonage annulé."
+                )
+                return
         args = prefixe_privilege() + ["ddrescue"]
         if type_dst != "fichier":
             args.append("-f")
