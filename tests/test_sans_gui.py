@@ -104,8 +104,9 @@ class TestRechercheSauvetage(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.kd = EnvironnementKareDiag()
-        for nom in ("DOSSIERS_SYSTEME_EXCLUS", "CORBEILLES_EXCLUES",
-                    "construire_args_recherche",
+        for nom in ("DOSSIERS_SYSTEME_EXCLUS", "DOSSIERS_SYSTEME_PARTOUT",
+                    "CORBEILLES_EXCLUES", "construire_args_recherche",
+                    "est_dossier_systeme", "dossiers_systeme_ignores",
                     "planifier_copies", "cibles_montables"):
             cls.kd.charger(nom)
 
@@ -157,6 +158,49 @@ class TestRechercheSauvetage(unittest.TestCase):
             os.path.relpath(l, self.d) for l in r.stdout.splitlines())
         self.assertIn(".Trash-1000/corbeille.jpg", trouves)
         self.assertNotIn("proc/fantome.jpg", trouves)
+
+    def _trouves(self, racine, **kw):
+        args = self.kd.env["construire_args_recherche"](racine, [".jpg", ".pdf"], **kw)
+        r = subprocess.run(args, capture_output=True, text=True, check=True)
+        return sorted(os.path.relpath(l, racine) for l in r.stdout.splitlines())
+
+    def test_dossiers_perso_nommes_comme_le_systeme_restent_visibles(self):
+        for sous in ("projets/dev", "Documents/lib", "travail/run", "photos/tmp"):
+            os.makedirs(os.path.join(self.d, sous))
+            open(os.path.join(self.d, sous, "garde.pdf"), "w").close()
+        trouves = self._trouves(self.d)
+        for sous in ("projets/dev", "Documents/lib", "travail/run", "photos/tmp"):
+            self.assertIn(sous + "/garde.pdf", trouves)
+        self.assertNotIn("proc/fantome.jpg", trouves)
+
+    def test_appdata_ignore_a_tout_niveau(self):
+        os.makedirs(os.path.join(self.d, "Users/bob/AppData/Local"))
+        open(os.path.join(self.d, "Users/bob/AppData/Local/cache.jpg"), "w").close()
+        open(os.path.join(self.d, "Users/bob/photo.jpg"), "w").close()
+        trouves = self._trouves(self.d)
+        self.assertIn("Users/bob/photo.jpg", trouves)
+        self.assertNotIn("Users/bob/AppData/Local/cache.jpg", trouves)
+
+    def test_racine_avec_jokers_et_barre_finale(self):
+        racine = os.path.join(self.d, "disque [1]*?")
+        os.makedirs(os.path.join(racine, "proc"))
+        os.makedirs(os.path.join(racine, "ok"))
+        open(os.path.join(racine, "proc", "x.jpg"), "w").close()
+        open(os.path.join(racine, "ok", "y.jpg"), "w").close()
+        self.assertEqual(self._trouves(racine), ["ok/y.jpg"])
+        self.assertEqual(self._trouves(racine + "/"), ["ok/y.jpg"])
+
+    def test_dossiers_systeme_ignores_listes(self):
+        f = self.kd.env["dossiers_systeme_ignores"]
+        os.makedirs(os.path.join(self.d, "Windows"))
+        self.assertEqual(f(self.d), ["Windows", "proc"])
+        self.assertEqual(f(os.path.join(self.d, "inexistant")), [])
+
+    def test_est_dossier_systeme_meme_regle(self):
+        f = self.kd.env["est_dossier_systeme"]
+        self.assertTrue(f(self.d + "/proc/x.jpg", self.d))
+        self.assertTrue(f(self.d + "/Users/bob/AppData/x.jpg", self.d))
+        self.assertFalse(f(self.d + "/projets/dev/x.jpg", self.d))
 
     def test_corbeilles_separees_des_dossiers_systeme(self):
         systeme = self.kd.env["DOSSIERS_SYSTEME_EXCLUS"]

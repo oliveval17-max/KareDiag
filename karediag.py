@@ -2368,13 +2368,19 @@ FAMILLES_FORMATS = [
 ]
 
 # Dossiers système exclus de la recherche (insensible à la casse).
+# Ils ne sont écartés qu'À LA RACINE du disque exploré : un dossier
+# personnel « dev », « lib » ou « run » situé plus bas doit rester visible.
 DOSSIERS_SYSTEME_EXCLUS = {
     "windows", "program files", "program files (x86)", "programdata",
-    "$recycle.bin", "system volume information", "appdata",
+    "$recycle.bin", "system volume information",
     "proc", "sys", "dev", "run", "var", "usr", "bin", "sbin",
     "lib", "lib32", "lib64", "libx32", "boot", "etc", "opt",
     "snap", "flatpak", "tmp", ".snapshots",
 }
+
+# Données d'applications Windows : écartées à tout niveau
+# (C:\Users\<nom>\AppData ne se trouve pas à la racine).
+DOSSIERS_SYSTEME_PARTOUT = {"appdata"}
 
 # Corbeilles (.trash* : .Trash, .Trash-1000, .Trashes... et tout dossier
 # « trash »), exclues par défaut : elles contiennent des fichiers que
@@ -2440,15 +2446,26 @@ def extensions_familles_actives(cases, perso=""):
 
 
 def est_dossier_systeme(chemin, racine):
-    """True si un composant du chemin (relatif à racine) est un dossier système."""
+    """True si le chemin est dans un dossier système (même règle que find)."""
     try:
         relatif = os.path.relpath(chemin, racine)
     except ValueError:
         return False
-    for composant in relatif.split(os.sep):
-        if composant.lower() in DOSSIERS_SYSTEME_EXCLUS:
-            return True
-    return False
+    composants = [c.lower() for c in relatif.split(os.sep)]
+    if composants and composants[0] in DOSSIERS_SYSTEME_EXCLUS:
+        return True
+    return any(c in DOSSIERS_SYSTEME_PARTOUT for c in composants)
+
+
+def dossiers_systeme_ignores(racine):
+    """Dossiers de la racine que la recherche va ignorer (pour en informer)."""
+    try:
+        noms = os.listdir(racine)
+    except OSError:
+        return []
+    return sorted(n for n in noms
+                  if n.lower() in DOSSIERS_SYSTEME_EXCLUS
+                  and os.path.isdir(os.path.join(racine, n)))
 
 
 def nom_destination_unique(chemin):
@@ -2485,10 +2502,23 @@ def construire_args_recherche(racine, extensions, exclure_systeme=True,
     """
     if not racine or not extensions:
         return None
+    # Sans barre finale, pour que « racine + / + nom » corresponde aux
+    # chemins affichés par find (pour « / », le préfixe est vide).
+    racine = racine.rstrip("/") or "/"
     args = ["find", racine]
     if exclure_systeme:
+        # Dossiers système : seulement directement sous la racine.
+        # -ipath interprète * ? [ \ comme des jokers : on les neutralise.
+        prefixe = re.sub(r"([\\*?\[])", r"\\\1", racine.rstrip("/"))
         args += ["(", "-type", "d", "("]
         for i, nom in enumerate(sorted(DOSSIERS_SYSTEME_EXCLUS)):
+            if i:
+                args += ["-o"]
+            args += ["-ipath", prefixe + "/" + nom]
+        args += [")", "-prune", ")", "-o"]
+        # Données d'applications : à tout niveau.
+        args += ["(", "-type", "d", "("]
+        for i, nom in enumerate(sorted(DOSSIERS_SYSTEME_PARTOUT)):
             if i:
                 args += ["-o"]
             args += ["-iname", nom]
@@ -5279,6 +5309,11 @@ class KSauvetageWindow(QDialog):
             return
         self.logg("---")
         self.logg("Recherche (" + str(len(extensions)) + " formats) dans " + racine + " ...")
+        if not self.chk_systeme.isChecked():
+            ignores = dossiers_systeme_ignores(racine)
+            if ignores:
+                self.logg("Dossiers système ignorés : " + ", ".join(ignores)
+                          + " (cochez « Inclure aussi les dossiers système » pour les explorer)")
         QApplication.processEvents()
         self.process_recherche = QProcess(self)
         self.process_recherche.setProcessChannelMode(QProcess.SeparateChannels)
@@ -5400,6 +5435,7 @@ class KSauvetageWindow(QDialog):
             if self.arret:
                 self.logg(f"Sauvetage interrompu à la demande ({i - 1}/{total} fichiers traités).")
                 break
+            cible_finale = None
             try:
                 dossier_cible = os.path.dirname(cible)
                 if dossier_cible and not os.path.isdir(dossier_cible):
@@ -5412,6 +5448,15 @@ class KSauvetageWindow(QDialog):
                 octets_ok += taille
             except Exception as e:
                 erreurs.append(f"{source} — {e}")
+                # Une copie interrompue laisse un fichier tronqué qui
+                # ressemble à un fichier valide : on le supprime. Son nom
+                # a été choisi inexistant (nom_destination_unique), donc
+                # ce n'est jamais un fichier préexistant de l'utilisateur.
+                if cible_finale and os.path.isfile(cible_finale):
+                    try:
+                        os.remove(cible_finale)
+                    except OSError:
+                        pass
                 if len(erreurs) <= 50:
                     self.logg(f"⚠ ILLISIBLE, sauté : {source}")
             if i % 5 == 0 or i == total:
