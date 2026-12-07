@@ -197,6 +197,47 @@ class TestRechercheSauvetage(unittest.TestCase):
         self.assertEqual(cibles, ["/dev/sdb1", "/dev/sdc"])
 
 
+class TestProtectionDisques(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.kd = EnvironnementKareDiag()
+        for nom in ("POINTS_MONTAGE_PROTEGES", "PREFIXES_MONTAGE_LIVE",
+                    "points_montage_proteges"):
+            cls.kd.charger(nom)
+        cls.f = staticmethod(cls.kd.env["points_montage_proteges"])
+
+    def test_racine_protegee(self):
+        self.assertEqual(self.f("/\n"), ["/"])
+
+    def test_disque_de_donnees_non_protege(self):
+        self.assertEqual(self.f("\n/media/user/DATA\n/mnt/backup\n"), [])
+
+    def test_cle_live_protegee(self):
+        for point in ("/run/live/medium", "/lib/live/mount/medium",
+                      "/cdrom", "/run/initramfs/live",
+                      "/run/live/persistence/sdb2"):
+            self.assertEqual(self.f(point), [point], point)
+
+    def test_boot_efi_et_home_proteges(self):
+        sortie = "/boot/efi\n/home\n/media/x\n"
+        self.assertEqual(self.f(sortie), ["/boot/efi", "/home"])
+
+    def test_montages_multiples_sur_une_partition(self):
+        # Btrfs : une seule partition, plusieurs montages (MOUNTPOINTS).
+        self.assertEqual(self.f("/ /home /var/log"), ["/", "/home"])
+
+    def test_pas_de_faux_positif_sur_prefixe_proche(self):
+        # /homework ou /cdrom2 ne sont pas /home ou /cdrom.
+        self.assertEqual(self.f("/homework\n/cdrom2\n/run/livestream"), [])
+
+    def test_ignore_swap_vide_et_non_chemins(self):
+        self.assertEqual(self.f("[SWAP]\n\n"), [])
+
+    def test_espaces_echappes_et_slash_final(self):
+        self.assertEqual(self.f("/media/Ma\\x20cle"), [])
+        self.assertEqual(self.f("/run/live/medium/"), ["/run/live/medium"])
+
+
 class TestProprietaireOriginal(unittest.TestCase):
     """Identification de l'utilisateur d'origine (chown des sorties)."""
 

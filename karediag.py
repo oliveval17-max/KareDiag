@@ -2247,15 +2247,55 @@ def disque_parent(chemin_bloc):
         return None
 
 
-def device_contient_systeme(chemin):
-    try:
-        res = subprocess.run(
-            ["lsblk", "-rno", "MOUNTPOINT", chemin],
-            capture_output=True, text=True
+# Points de montage dont le disque ne doit jamais être effacé, formaté ni
+# servir de destination de clonage : le système actif, et en session Live
+# le support de démarrage (clé USB, DVD) et sa persistance.
+POINTS_MONTAGE_PROTEGES = {
+    "/", "/boot", "/boot/efi", "/home", "/usr", "/var", "/etc", "/opt",
+}
+PREFIXES_MONTAGE_LIVE = (
+    "/cdrom", "/run/live", "/lib/live/mount", "/run/initramfs/live",
+)
+
+
+def points_montage_proteges(sortie_lsblk):
+    """Extrait d'une sortie « lsblk -rno MOUNTPOINT(S) » les points protégés."""
+    trouves = []
+    for mot in sortie_lsblk.split():
+        # En mode brut, lsblk écrit les espaces sous la forme \x20.
+        point = re.sub(r"\\x([0-9a-fA-F]{2})",
+                       lambda m: chr(int(m.group(1), 16)), mot)
+        if not point.startswith("/"):
+            continue
+        point = os.path.normpath(point)
+        protege = point in POINTS_MONTAGE_PROTEGES or any(
+            point == pre or point.startswith(pre + "/")
+            for pre in PREFIXES_MONTAGE_LIVE
         )
-        return "/" in [l.strip() for l in res.stdout.splitlines() if l.strip()]
-    except Exception:
-        return False
+        if protege and point not in trouves:
+            trouves.append(point)
+    return trouves
+
+
+def device_contient_systeme(chemin):
+    """Vrai si le disque porte le système actif ou le support de démarrage.
+
+    En cas de doute (lsblk inutilisable), renvoie vrai : mieux vaut refuser
+    une opération destructrice que de risquer d'effacer le mauvais disque.
+    """
+    # MOUNTPOINTS (util-linux >= 2.37) liste tous les montages d'une
+    # partition ; MOUNTPOINT est le repli pour les versions plus anciennes.
+    for colonne in ("MOUNTPOINTS", "MOUNTPOINT"):
+        try:
+            res = subprocess.run(
+                ["lsblk", "-rno", colonne, chemin],
+                capture_output=True, text=True
+            )
+        except Exception:
+            continue
+        if res.returncode == 0:
+            return bool(points_montage_proteges(res.stdout))
+    return True
 
 
 def demonter_chemin(chemin_part, log_fn=None):
@@ -4566,7 +4606,8 @@ class KClonageWindow(QDialog):
             if device_contient_systeme(dst):
                 QMessageBox.critical(
                     self, "Opération interdite",
-                    f"{dst} contient le système d'exploitation actif.\nClonage refusé."
+                    f"{dst} contient le système actif ou le support de démarrage "
+                    "(clé Live).\nClonage refusé."
                 )
                 return
             erreurs = demonter_destination(dst, log_fn=self.logg)
@@ -5974,7 +6015,8 @@ class KDiskApp(QMainWindow):
         if device_contient_systeme(disque):
             QMessageBox.critical(
                 self, "Opération interdite",
-                f"{disque} contient le système d'exploitation actif.\n"
+                f"{disque} contient le système actif ou le support de démarrage "
+                "(clé Live).\n"
                 "Cette opération destructrice est refusée."
             )
             return False
