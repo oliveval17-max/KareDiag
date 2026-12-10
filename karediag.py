@@ -2766,16 +2766,37 @@ def supprimer_journal_clonage(journal):
     return None
 
 
+# Effacement des signatures d'un disque : d'abord celles des partitions
+# (tant que leurs fichiers /dev/xxxN existent encore), puis celles du disque
+# lui-même (table de partitions). Le code de retour est 0 seulement si
+# TOUS les effacements ont réussi ; partprobe (relecture de la table) ne
+# masque plus un échec de wipefs. Le disque est passé en argument ($1) :
+# aucune citation de chemin à construire.
+SCRIPT_EFFACER_SIGNATURES = r'''
+D="$1"
+rc=0
+for p in "$D"?*; do
+    [ -b "$p" ] || continue
+    wipefs -a "$p" || rc=1
+done
+wipefs -a "$D" || rc=1
+partprobe "$D" 2>/dev/null || true
+exit $rc
+'''
+
+
 def demonter_chemin(chemin_part, log_fn=None):
     erreurs = []
     r = None
-    for _ in range(3):
+    for essai in range(3):
         r = subprocess.run(
             prefixe_privilege() + ["umount", chemin_part],
             capture_output=True, text=True
         )
         if r.returncode == 0:
             break
+        if essai < 2:
+            time.sleep(1)  # laisse finir une écriture ou une indexation en cours
     if r is None or r.returncode != 0:
         erreurs.append(f"umount {chemin_part} : " + (r.stderr.strip() if r else "échec"))
     elif log_fn:
@@ -6745,11 +6766,8 @@ class KDiskApp(QMainWindow):
                 self.lbl_warning_format.setText("Suppression en cours...")
                 QApplication.processEvents()
                 subprocess.run(["udevadm", "settle"], capture_output=True, text=True, timeout=30)
-                disque_sh = shlex.quote(disque)
                 cmd = prefixe_privilege() + [
-                    "bash", "-c",
-                    f"wipefs -a {disque_sh} && wipefs -a {disque_sh}?* 2>/dev/null; "
-                    f"partprobe {disque_sh}"
+                    "bash", "-c", SCRIPT_EFFACER_SIGNATURES, "kare-effacer", disque
                 ]
                 result = subprocess.run(cmd, capture_output=True, text=True)
                 if result.returncode == 0:

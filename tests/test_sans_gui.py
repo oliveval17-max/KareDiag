@@ -1015,6 +1015,46 @@ class TestServicesEnEchec(unittest.TestCase):
         self.assertFalse(motif.search("systemd[1]: cups.service: Failed"))
 
 
+class TestEffacementSignatures(unittest.TestCase):
+    """Le script d'effacement signale ses échecs et nettoie vraiment."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.kd = EnvironnementKareDiag()
+        cls.script = cls.kd.charger("SCRIPT_EFFACER_SIGNATURES")
+
+    def _lancer(self, cible):
+        return subprocess.run(["bash", "-c", self.script, "test", cible],
+                              capture_output=True, text=True)
+
+    def test_syntaxe(self):
+        r = subprocess.run(["bash", "-n", "-c", self.script],
+                           capture_output=True, text=True)
+        self.assertEqual(r.returncode, 0, r.stderr)
+
+    def test_cible_inexistante_est_un_echec(self):
+        if not os.path.exists("/usr/sbin/wipefs"):
+            self.skipTest("wipefs absent")
+        r = self._lancer("/dev/kare-inexistant")
+        self.assertNotEqual(r.returncode, 0)
+
+    def test_signature_effacee_sur_fichier(self):
+        if not (os.path.exists("/usr/sbin/wipefs")
+                and os.path.exists("/usr/sbin/mkfs.ext4")):
+            self.skipTest("wipefs ou mkfs.ext4 absent")
+        with tempfile.TemporaryDirectory() as d:
+            image = os.path.join(d, "disque.img")
+            with open(image, "wb") as f:
+                f.truncate(16 * 1024 * 1024)
+            subprocess.run(["mkfs.ext4", "-F", "-q", image], check=True)
+            avant = subprocess.run(["wipefs", image], capture_output=True, text=True)
+            self.assertIn("ext4", avant.stdout)
+            r = self._lancer(image)
+            self.assertEqual(r.returncode, 0, r.stderr)
+            apres = subprocess.run(["wipefs", image], capture_output=True, text=True)
+            self.assertEqual(apres.stdout.strip(), "")
+
+
 class TestElevationRefusee(unittest.TestCase):
     """Quand ouvrir la fenêtre restreinte après la tentative pkexec."""
 
