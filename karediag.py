@@ -6650,7 +6650,7 @@ class KDiskApp(QMainWindow):
         try:
             res = subprocess.run(["pkexec", "true"], capture_output=True, text=True)
             if res.returncode == 0:
-                self.lbl_status.setText("Statut : Débloqué (Mode Administrateur actif)")
+                self.lbl_status.setText("Statut : Autorisation obtenue (le mot de passe peut être redemandé à chaque action)")
                 self.lbl_status.setStyleSheet("color: #98c379; font-weight: bold;")
                 self.btn_auth.setEnabled(False)
                 self.set_zones_enabled(True)
