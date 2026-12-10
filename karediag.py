@@ -2582,6 +2582,12 @@ def device_contient_systeme(chemin):
 # le MÊME journal (« mapfile »). Le nom du journal est donc déterminé par
 # la source et la destination, et non plus par l'heure de lancement.
 # ============================================================
+# Délai laissé à ddrescue pour vider son cache disque et enregistrer son
+# journal après SIGTERM, avant l'arrêt forcé. Sur un disque USB lent, cette
+# étape dure couramment 20 s : un délai trop court fait perdre la progression
+# depuis le dernier enregistrement du journal.
+DELAI_ARRET_DDRESCUE_MS = 60000
+
 DOSSIER_CLONAGES = os.path.join(HISTORY_DIR, "clonages")
 
 
@@ -5289,9 +5295,10 @@ class KClonageWindow(DialogueAvecNettoyage):
 
     def arreter(self):
         if self.process is not None:
-            self.logg("Arrêt demandé (le journal ddrescue permet la reprise)...")
+            self.logg("Arrêt demandé : ddrescue termine d'écrire son journal "
+                      f"(jusqu'à {DELAI_ARRET_DDRESCUE_MS // 1000} s), patientez...")
             self.process.terminate()
-            QTimer.singleShot(3000, self.forcer_arret)
+            QTimer.singleShot(DELAI_ARRET_DDRESCUE_MS, self.forcer_arret)
 
     def forcer_arret(self):
         if self.process is not None and self.process.state() != QProcess.NotRunning:
