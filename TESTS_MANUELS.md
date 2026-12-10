@@ -144,3 +144,24 @@ n'affiche aucune signature.
 Lancer un clonage Disque → Disque, **Arrêter** vers 1 minute.
 **Attendu** : message « patientez... », fin sans « arrêt forcé », sans
 « Erreur de processus », et sans caractères `[A` dans le journal.
+
+### D3. Image stockée sur le disque de destination (Zone 4)
+1. Mode « Disque → Image (.img) » : source = le disque de test A, destination =
+   un fichier image placé **sur un disque monté** B. Cela doit être accepté
+   (disques différents).
+2. Même mode, mais avec un fichier image placé **sur le disque A lui-même**
+   (disque monté).
+
+**Attendu** : au point 2, « Collision interdite » avant toute écriture.
+
+### D4. Système actif non remonté (Zone 17)
+Sélectionnez la partition qui porte `/` (ex. `/dev/nvme0n1p2`), cochez la
+lecture seule, « Monter en lecture seule ».
+**Attendu** : un message du journal dit que le système actif n'est pas remonté,
+et `findmnt /` montre toujours `rw`.
+
+### D5. Formatage complet (Zone 14), disque de test
+Le script de formatage a été réécrit (disque passé en argument). Formatez le
+disque de test en ext4, puis en NTFS, puis en FAT32.
+**Attendu** : « Formatage réussi » à chaque fois, et `lsblk -f /dev/sdX` montre
+une partition avec l'étiquette KAREDIAG.

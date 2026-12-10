@@ -1055,6 +1055,64 @@ class TestEffacementSignatures(unittest.TestCase):
             self.assertEqual(apres.stdout.strip(), "")
 
 
+class TestFormatageEtImages(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.kd = EnvironnementKareDiag()
+        cls.script_formatage = staticmethod(cls.kd.charger("script_formatage"))
+        cls.source_findmnt = staticmethod(
+            cls.kd.charger("peripherique_de_sortie_findmnt"))
+        cls.kd.env["stat"] = __import__("stat")
+        cls.kd.charger("disques_de_sortie_lsblk")
+        cls.kd.charger("disques_sous_jacents")
+        cls.disques_du_chemin = staticmethod(cls.kd.charger("disques_du_chemin"))
+
+    def test_script_formatage_syntaxe_et_argument(self):
+        for type_p, mkfs in (("ext4", 'mkfs.ext4 -F -L KAREDIAG "/dev/$part"'),
+                             ("ntfs", 'mkfs.ntfs -f -L KAREDIAG "/dev/$part"'),
+                             ("fat32", 'mkfs.fat -F32 -n KAREDIAG "/dev/$part"')):
+            script = self.script_formatage(type_p, mkfs)
+            r = subprocess.run(["bash", "-n", "-c", script],
+                               capture_output=True, text=True)
+            self.assertEqual(r.returncode, 0, r.stderr)
+            self.assertIn('DISQUE="$1"', script)
+            self.assertIn(mkfs, script)
+
+    def test_formatage_efface_partitions_avant_table(self):
+        script = self.script_formatage("ext4", "true")
+        self.assertLess(script.index('wipefs -a "$p"'),
+                        script.index('wipefs -a "$DISQUE"'))
+
+    def test_findmnt_source_simple(self):
+        self.assertEqual(self.source_findmnt("/dev/sdb1\n"), "/dev/sdb1")
+
+    def test_findmnt_btrfs_sous_volume(self):
+        self.assertEqual(self.source_findmnt("/dev/sda2[/@home]\n"), "/dev/sda2")
+
+    def test_findmnt_sans_peripherique(self):
+        self.assertEqual(self.source_findmnt("tmpfs\n"), "")
+        self.assertEqual(self.source_findmnt(""), "")
+
+    def test_chemin_inexistant(self):
+        self.assertEqual(self.disques_du_chemin("/chemin/inexistant/kare"), set())
+
+
+class TestSystemeActifNonRemonte(unittest.TestCase):
+    def test_garde_avant_le_remontage(self):
+        """Zone 17 : un disque portant le système actif n'est jamais remonté."""
+        with open(MODULE, encoding="utf-8") as f:
+            arbre = ast.parse(f.read())
+        for noeud in arbre.body:
+            if isinstance(noeud, ast.ClassDef) and noeud.name == "KSauvetageWindow":
+                for m in noeud.body:
+                    if isinstance(m, ast.FunctionDef) and m.name == "monter_lecture_seule":
+                        source = ast.unparse(m)
+                        self.assertLess(source.index("device_contient_systeme"),
+                                        source.index("remount,ro"))
+                        return
+        self.fail("monter_lecture_seule introuvable")
+
+
 class TestElevationRefusee(unittest.TestCase):
     """Quand ouvrir la fenêtre restreinte après la tentative pkexec."""
 

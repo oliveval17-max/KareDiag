@@ -24,6 +24,7 @@ import subprocess
 import json
 import os
 import shlex
+import stat
 import shutil
 import glob
 import getpass
@@ -2581,6 +2582,32 @@ def disques_sous_jacents(chemin_bloc):
     return disques_de_sortie_lsblk(res.stdout)
 
 
+def peripherique_de_sortie_findmnt(sortie):
+    """Périphérique d'une sortie « findmnt -n -o SOURCE » : retire le suffixe
+    « [/sous-volume] » de btrfs ; vide si la source n'est pas un /dev/."""
+    ligne = (sortie.strip().splitlines() or [""])[0].strip()
+    ligne = re.sub(r"\[.*\]$", "", ligne)
+    return ligne if ligne.startswith("/dev/") else ""
+
+
+def disques_du_chemin(chemin):
+    """Disques qui portent un chemin : un périphérique (partition, volume
+    LVM...), ou le système de fichiers qui contient un fichier ou un dossier
+    (une image .img fait partie du disque sur lequel elle est stockée)."""
+    try:
+        if stat.S_ISBLK(os.stat(chemin).st_mode):
+            return disques_sous_jacents(chemin)
+        res = subprocess.run(
+            ["findmnt", "-n", "-o", "SOURCE", "--target", os.path.realpath(chemin)],
+            capture_output=True, text=True, timeout=15)
+        if res.returncode != 0:
+            return set()
+        peripherique = peripherique_de_sortie_findmnt(res.stdout)
+        return disques_sous_jacents(peripherique) if peripherique else set()
+    except Exception:
+        return set()
+
+
 # Points de montage dont le disque ne doit jamais être effacé, formaté ni
 # servir de destination de clonage : le système actif, et en session Live
 # le support de démarrage (clé USB, DVD) et sa persistance.
@@ -2783,6 +2810,40 @@ wipefs -a "$D" || rc=1
 partprobe "$D" 2>/dev/null || true
 exit $rc
 '''
+
+
+def script_formatage(type_partition, commande_mkfs):
+    """Script bash de formatage complet. Le disque est passé en argument ($1) :
+    aucune citation de chemin à construire. type_partition et commande_mkfs
+    viennent de la table des formats (constantes), jamais de la saisie."""
+    return f"""set -e
+DISQUE="$1"
+for p in "$DISQUE"?*; do
+    [ -b "$p" ] || continue
+    wipefs -a "$p" || true
+done
+wipefs -a "$DISQUE"
+partprobe "$DISQUE"
+udevadm settle
+parted -s "$DISQUE" mklabel gpt
+parted -s "$DISQUE" mkpart "KareDiag" {type_partition} 1MiB 100%
+udevadm settle
+partprobe "$DISQUE"
+part=""
+essai=0
+while [ $essai -lt 20 ]; do
+    part=$(lsblk -rno NAME "$DISQUE" | sed -n '2p' || true)
+    if [ -n "$part" ]; then
+        break
+    fi
+    sleep 0.5
+    essai=$((essai + 1))
+done
+[ -n "$part" ] || exit 3
+{commande_mkfs}
+sync
+udevadm settle
+"""
 
 
 def demonter_chemin(chemin_part, log_fn=None):
@@ -5148,10 +5209,15 @@ class KClonageWindow(DialogueAvecNettoyage):
                 QMessageBox.critical(self, "Destination invalide", f"Le dossier {dossier} n'existe pas.")
                 return
 
-        if src == dst or (disques_sous_jacents(src) & disques_sous_jacents(dst)):
+        # Un fichier image compte pour le disque qui le porte : cloner un
+        # disque vers une image stockée sur lui-même (ou une image vers le
+        # disque qui la contient) détruirait la source.
+        dossier_dst = dst if type_dst != "fichier" else (os.path.dirname(dst) or ".")
+        if src == dst or (disques_du_chemin(src) & disques_du_chemin(dossier_dst)):
             QMessageBox.critical(
                 self, "Collision interdite",
-                "Source et destination sont sur le même disque.\n"
+                "Source et destination sont sur le même disque\n"
+                "(une image .img appartient au disque qui la contient).\n"
                 "Le clonage écraserait la source — opération refusée."
             )
             return
@@ -5734,6 +5800,15 @@ class KSauvetageWindow(DialogueAvecNettoyage):
             return
         point_existant = point_montage_de(dev)
         if point_existant:
+            if device_contient_systeme(dev):
+                # Remonter « / » (ou la clé Live) en lecture seule gèlerait
+                # le système en cours d'utilisation : on n'y touche pas.
+                self.lbl_montage.setText(f"ℹ️ {point_existant} (système actif, non modifié)")
+                self.logg(f"{dev} porte le système actif ou le support de démarrage : "
+                          "KareDiag ne le remonte pas en lecture seule (recherche possible, "
+                          "mais prudence : ce disque est en cours d'utilisation).")
+                self.point_montage_karediag = None
+                return
             if self.chk_lecture_seule.isChecked():
                 self.logg(f"{dev} déjà monté sur {point_existant} : re-montage en lecture seule...")
                 QApplication.processEvents()
@@ -6860,34 +6935,9 @@ class KDiskApp(QMainWindow):
                 )
                 self.lbl_countdown_val.setStyleSheet("font-weight: bold; color: #e5c07b;")
                 QApplication.processEvents()
-                disque_sh = shlex.quote(disque)
-                script = f"""set -e
-DISQUE={disque_sh}
-wipefs -a "$DISQUE"
-wipefs -a "$DISQUE"?* 2>/dev/null || true
-partprobe "$DISQUE"
-udevadm settle
-parted -s "$DISQUE" mklabel gpt
-parted -s "$DISQUE" mkpart "KareDiag" {reglage["type"]} 1MiB 100%
-udevadm settle
-partprobe "$DISQUE"
-part=""
-essai=0
-while [ $essai -lt 20 ]; do
-    part=$(lsblk -rno NAME "$DISQUE" | sed -n '2p' || true)
-    if [ -n "$part" ]; then
-        break
-    fi
-    sleep 0.5
-    essai=$((essai + 1))
-done
-[ -n "$part" ] || exit 3
-{reglage["mkfs"]}
-sync
-udevadm settle
-"""
+                script = script_formatage(reglage["type"], reglage["mkfs"])
                 result = subprocess.run(
-                    prefixe_privilege() + ["bash", "-c", script],
+                    prefixe_privilege() + ["bash", "-c", script, "kare-formater", disque],
                     capture_output=True, text=True, timeout=1800
                 )
                 if result.returncode == 0:
