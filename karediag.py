@@ -2541,6 +2541,35 @@ def disque_parent(chemin_bloc):
         return None
 
 
+def disques_de_sortie_lsblk(sortie):
+    """Disques physiques (ou boucles) d'une sortie « lsblk -snr -o NAME,TYPE ».
+
+    Avec -s, lsblk liste le périphérique puis TOUS ses ancêtres : partition,
+    volume chiffré (crypt), volume LVM (lvm), disque (disk). Le parent
+    direct ne suffit pas : un volume LVM ou LUKS a pour parent une
+    partition, pas le disque."""
+    disques = set()
+    for ligne in sortie.splitlines():
+        mots = ligne.split()
+        if len(mots) >= 2 and mots[1] in ("disk", "loop"):
+            disques.add("/dev/" + mots[0])
+    return disques
+
+
+def disques_sous_jacents(chemin_bloc):
+    """Ensemble des disques sur lesquels repose un périphérique (vide si
+    lsblk ne sait pas répondre, ou si le chemin n'est pas un périphérique)."""
+    try:
+        res = subprocess.run(
+            ["lsblk", "-snr", "-o", "NAME,TYPE", chemin_bloc],
+            capture_output=True, text=True, timeout=15)
+    except Exception:
+        return set()
+    if res.returncode != 0:
+        return set()
+    return disques_de_sortie_lsblk(res.stdout)
+
+
 # Points de montage dont le disque ne doit jamais être effacé, formaté ni
 # servir de destination de clonage : le système actif, et en session Live
 # le support de démarrage (clé USB, DVD) et sa persistance.
@@ -4630,9 +4659,9 @@ class KRecuperationWindow(DialogueAvecNettoyage):
             lignes = res.stdout.strip().splitlines()
             if len(lignes) >= 2:
                 device_dest = lignes[1].split()[0]
-                disque_dest = disque_parent(device_dest) or device_dest
-                disque_cible = disque_parent(cible) or cible
-                if disque_dest == disque_cible:
+                disques_dest = disques_sous_jacents(device_dest) or {device_dest}
+                disques_cible = disques_sous_jacents(cible) or {cible}
+                if disques_dest & disques_cible:
                     QMessageBox.critical(
                         self, "Opération interdite",
                         "La destination se trouve sur le même disque que la cible.\n"
@@ -5073,12 +5102,7 @@ class KClonageWindow(DialogueAvecNettoyage):
                 QMessageBox.critical(self, "Destination invalide", f"Le dossier {dossier} n'existe pas.")
                 return
 
-        parent_src = disque_parent(src)
-        parent_dst = disque_parent(dst)
-        if (src == dst
-                or parent_src == dst
-                or parent_dst == src
-                or (parent_src and parent_dst and parent_src == parent_dst)):
+        if src == dst or (disques_sous_jacents(src) & disques_sous_jacents(dst)):
             QMessageBox.critical(
                 self, "Collision interdite",
                 "Source et destination sont sur le même disque.\n"

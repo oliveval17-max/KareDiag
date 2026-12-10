@@ -934,6 +934,36 @@ class TestOrdreDuClonage(unittest.TestCase):
         self.fail("lancer_clonage introuvable")
 
 
+class TestDisquesSousJacents(unittest.TestCase):
+    """Un volume LVM ou LUKS repose sur un disque : même disque = collision."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.kd = EnvironnementKareDiag()
+        cls.f = staticmethod(cls.kd.charger("disques_de_sortie_lsblk"))
+
+    def test_partition_simple(self):
+        sortie = "sdb1 part\nsdb disk\n"
+        self.assertEqual(self.f(sortie), {"/dev/sdb"})
+
+    def test_volume_lvm_sur_partition(self):
+        sortie = "vg-home lvm\nsdb2 part\nsdb disk\n"
+        self.assertEqual(self.f(sortie), {"/dev/sdb"})
+
+    def test_luks_sur_lvm_sur_deux_disques(self):
+        sortie = ("home_crypt crypt\nvg-home lvm\nsdb2 part\nsdb disk\n"
+                  "sdc1 part\nsdc disk\n")
+        self.assertEqual(self.f(sortie), {"/dev/sdb", "/dev/sdc"})
+
+    def test_disque_entier_et_image_boucle(self):
+        self.assertEqual(self.f("sda disk\n"), {"/dev/sda"})
+        self.assertEqual(self.f("loop0 loop\n"), {"/dev/loop0"})
+
+    def test_sortie_vide_ou_bruit(self):
+        self.assertEqual(self.f(""), set())
+        self.assertEqual(self.f("ligne\n\n"), set())
+
+
 class TestElevationRefusee(unittest.TestCase):
     """Quand ouvrir la fenêtre restreinte après la tentative pkexec."""
 
