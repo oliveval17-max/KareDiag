@@ -964,6 +964,28 @@ class TestDisquesSousJacents(unittest.TestCase):
         self.assertEqual(self.f("ligne\n\n"), set())
 
 
+class TestNettoyageSortieTerminal(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.kd = EnvironnementKareDiag()
+        cls.f = staticmethod(cls.kd.charger("nettoyer_sortie_terminal"))
+
+    def test_deplacement_curseur_ddrescue(self):
+        brut = "\x1b[A\x1b[A\x1b[A     ipos:   7751 MB"
+        self.assertEqual(self.f(brut), "     ipos:   7751 MB")
+
+    def test_codes_photorec(self):
+        brut = "\x1b[39;49m\x1b[37m\x1b[40m\x1b[H\x1b[2Jdpng: 13 recovered\x1b[?1049l\x1b[23;0;0t"
+        self.assertEqual(self.f(brut), "dpng: 13 recovered")
+
+    def test_texte_normal_et_accents_intacts(self):
+        texte = "Fichiers rendus à l'utilisateur d'origine (uid 1000).\n"
+        self.assertEqual(self.f(texte), texte)
+
+    def test_retour_chariot_conserve(self):
+        self.assertEqual(self.f("a\rb\n"), "a\rb\n")
+
+
 class TestElevationRefusee(unittest.TestCase):
     """Quand ouvrir la fenêtre restreinte après la tentative pkexec."""
 

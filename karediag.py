@@ -2633,6 +2633,15 @@ def device_contient_systeme(chemin):
 # depuis le dernier enregistrement du journal.
 DELAI_ARRET_DDRESCUE_MS = 60000
 
+def nettoyer_sortie_terminal(texte):
+    """Retire les séquences d'écran des outils en mode texte (ddrescue,
+    PhotoRec) : déplacement du curseur, couleurs, effacement. Dans un
+    simple journal, elles s'affichent comme « [A[A » ou « [39;49m »."""
+    texte = re.sub(r"\x1b\[[0-?]*[ -/]*[@-~]", "", texte)
+    texte = re.sub(r"\x1b[()][A-Za-z0-9]|\x1b[=>78]", "", texte)
+    return re.sub(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]", "", texte)
+
+
 DOSSIER_CLONAGES = os.path.join(HISTORY_DIR, "clonages")
 
 
@@ -4703,6 +4712,7 @@ class KRecuperationWindow(DialogueAvecNettoyage):
         self.process.readyReadStandardOutput.connect(self.lire_sortie)
         self.process.finished.connect(lambda code, statut: self.operation_terminee("PhotoRec", code, statut))
         self.process.errorOccurred.connect(self.erreur_processus)
+        self.arret_demande = False
         self.process.start(args[0], args[1:])
         self.btn_photorec.setEnabled(False)
         self.btn_arreter.setEnabled(True)
@@ -4769,7 +4779,8 @@ class KRecuperationWindow(DialogueAvecNettoyage):
     def lire_sortie(self):
         if self.process is None:
             return
-        donnees = bytes(self.process.readAllStandardOutput()).decode("utf-8", "replace")
+        donnees = nettoyer_sortie_terminal(
+            bytes(self.process.readAllStandardOutput()).decode("utf-8", "replace"))
         for ligne in donnees.replace("\r", "\n").splitlines():
             ligne = ligne.strip()
             if ligne:
@@ -4797,6 +4808,8 @@ class KRecuperationWindow(DialogueAvecNettoyage):
             self.logg(f"{nom} : terminé avec le code retour {code}.")
 
     def erreur_processus(self, erreur):
+        if erreur == QProcess.Crashed and getattr(self, "arret_demande", False):
+            return  # fin normale d'un arrêt voulu : rien à signaler
         self.logg(f"Erreur de processus : {erreur}")
         if erreur == QProcess.FailedToStart:
             # Le processus n'a jamais démarré : « finished » ne sera pas émis,
@@ -4814,6 +4827,7 @@ class KRecuperationWindow(DialogueAvecNettoyage):
 
     def arreter(self):
         if self.process is not None:
+            self.arret_demande = True
             self.logg("Arrêt demandé...")
             self.process.terminate()
             QTimer.singleShot(3000, self.forcer_arret)
@@ -5261,6 +5275,7 @@ class KClonageWindow(DialogueAvecNettoyage):
         chemin_image = dst if type_dst == "fichier" else None
         self.process.finished.connect(lambda code, statut: self.clonage_termine(code, statut, journal, chemin_image))
         self.process.errorOccurred.connect(self.erreur_processus)
+        self.arret_demande = False
         self.process.start(args[0], args[1:])
         self.btn_lancer.setEnabled(False)
         self.btn_arreter.setEnabled(True)
@@ -5306,13 +5321,16 @@ class KClonageWindow(DialogueAvecNettoyage):
     def lire_sortie(self):
         if self.process is None:
             return
-        donnees = bytes(self.process.readAllStandardOutput()).decode("utf-8", "replace")
+        donnees = nettoyer_sortie_terminal(
+            bytes(self.process.readAllStandardOutput()).decode("utf-8", "replace"))
         for ligne in donnees.replace("\r", "\n").splitlines():
             ligne = ligne.strip()
             if ligne:
                 self.logg(ligne)
 
     def erreur_processus(self, erreur):
+        if erreur == QProcess.Crashed and getattr(self, "arret_demande", False):
+            return  # fin normale d'un arrêt voulu : rien à signaler
         self.logg(f"Erreur de processus : {erreur}")
         if erreur == QProcess.FailedToStart:
             # « finished » ne sera pas émis : on rend la main nous-mêmes.
@@ -5337,6 +5355,7 @@ class KClonageWindow(DialogueAvecNettoyage):
 
     def arreter(self):
         if self.process is not None:
+            self.arret_demande = True
             self.logg("Arrêt demandé : ddrescue termine d'écrire son journal "
                       f"(jusqu'à {DELAI_ARRET_DDRESCUE_MS // 1000} s), patientez...")
             self.process.terminate()
