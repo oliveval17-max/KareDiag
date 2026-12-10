@@ -71,7 +71,7 @@ rester ouvert. Envoyez-moi le contenu de `~/.karediag/erreurs.log`.
 ### A7. Zone 17 : montage vraiment en lecture seule
 Clé de test formatée en **ext4**. Après « Monter en lecture seule » :
 ```bash
-findmnt /mnt/karediag_sauvetage        # la colonne OPTIONS doit contenir « ro » et « noload »
+findmnt /mnt/karediag_sauvetage        # OPTIONS doit contenir « ro » et « noload » (ou « norecovery » : même option, affichée ainsi par le noyau)
 sudo blockdev --getro /dev/sdX1        # doit afficher 1  (remplacez sdX1)
 ```
 Puis « Démonter » dans KareDiag, et `sudo blockdev --getro /dev/sdX1`
