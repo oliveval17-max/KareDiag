@@ -986,6 +986,35 @@ class TestNettoyageSortieTerminal(unittest.TestCase):
         self.assertEqual(self.f("a\rb\n"), "a\rb\n")
 
 
+class TestServicesEnEchec(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.kd = EnvironnementKareDiag()
+        for nom in ("UNITS_FAUX_POSITIF_LIVE", "SUFFIXES_UNITE_SYSTEMD",
+                    "unite_faux_positif_live", "nom_unite_systemd",
+                    "services_en_echec", "MOTIF_FAUX_POSITIF_LIVE"):
+            cls.kd.charger(nom)
+        cls.f = staticmethod(cls.kd.env["services_en_echec"])
+
+    def test_puce_de_systemd_n_est_pas_un_nom(self):
+        sortie = "\u25cf cups.service loaded failed failed CUPS\n"
+        self.assertEqual(self.f(sortie), (["cups.service"], 0))
+
+    def test_unites_live_ignorees_mais_comptees(self):
+        sortie = ("\u25cf casper-md5check.service loaded failed failed x\n"
+                  "\u25cf live-tools.service loaded failed failed y\n"
+                  "\u25cf ssh.service loaded failed failed z\n")
+        self.assertEqual(self.f(sortie), (["ssh.service"], 2))
+
+    def test_sortie_vide(self):
+        self.assertEqual(self.f(""), ([], 0))
+
+    def test_journal_live_tools_reconnu(self):
+        motif = self.kd.env["MOTIF_FAUX_POSITIF_LIVE"]
+        self.assertTrue(motif.search("systemd[1]: live-tools.service: Failed"))
+        self.assertFalse(motif.search("systemd[1]: cups.service: Failed"))
+
+
 class TestElevationRefusee(unittest.TestCase):
     """Quand ouvrir la fenêtre restreinte après la tentative pkexec."""
 

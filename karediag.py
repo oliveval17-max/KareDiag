@@ -969,7 +969,7 @@ class KJournalWindow(DialogueAvecNettoyage):
 # ============================================================
 UNITS_FAUX_POSITIF_LIVE = ("casper", "live-boot", "live-tools", "livesys")
 MOTIF_FAUX_POSITIF_LIVE = re.compile(
-    r"\b(casper|live-boot|livesys)\b", re.IGNORECASE)
+    r"\b(casper|live-boot|live-tools|livesys)\b", re.IGNORECASE)
 MOTIF_BENIN_NOYAU = re.compile(
     r"\bnvme\d+\s*:.*shutdown timeout set to \d+ seconds", re.IGNORECASE)
 
@@ -2083,12 +2083,23 @@ def audit_ram():
         return {"total_gb": "N/A", "available_gb": "N/A", "percent_used": "N/A"}
 
 
+def services_en_echec(sortie):
+    """Noms des unités en échec d'une sortie « systemctl list-units --failed »
+    et nombre d'unités de session Live ignorées (casper, live-boot... :
+    sans gravité). Le symbole « ● » devant les unités en échec n'est pas
+    un nom d'unité."""
+    noms = [nom_unite_systemd(l) for l in sortie.splitlines() if l.strip()]
+    propres = [n for n in noms if not unite_faux_positif_live(n)]
+    return propres, len(noms) - len(propres)
+
+
 def audit_failed_services():
     if not shutil.which("systemctl"):
         return {"count": 0, "services": [], "status": "systemd non disponible"}
     ok, out, _ = audit_run_cmd(["systemctl", "list-units", "--state=failed", "--no-legend", "--no-pager"])
-    services = [l.split()[0] for l in out.splitlines() if l.strip()] if ok else []
-    return {"count": len(services), "services": services, "status": "Analysé"}
+    services, ignores = services_en_echec(out) if ok else ([], 0)
+    return {"count": len(services), "services": services,
+            "ignored_live": ignores, "status": "Analysé"}
 
 
 def audit_firewall():
