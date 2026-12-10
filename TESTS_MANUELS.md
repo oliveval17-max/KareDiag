@@ -126,3 +126,21 @@ Zone 4 : choisissez la clé Live comme **destination**. **Attendu** : refus.
 - Pour chaque test : OK / KO / pas testé.
 - En cas de KO : une capture d'écran, et si possible `~/.karediag/erreurs.log`.
 - Votre distribution et sa version (`cat /etc/os-release`).
+
+## D. À vérifier après les corrections faites pendant les tests
+
+### D1. Suppression de toutes les partitions (Zone 7), disque de test
+Le script d'effacement a changé (partitions d'abord, puis table ; un échec de
+wipefs est maintenant signalé). Testé sur une image de fichier seulement.
+1. Disque de test **avec au moins une partition** (ex. le WD après un formatage
+   KareDiag). Vérifiez son nom : `lsblk -o NAME,SIZE,MODEL`.
+2. Zone 7 : supprimer toutes les partitions du disque de test, confirmer.
+3. `lsblk -o NAME,FSTYPE /dev/sdX` puis `sudo wipefs /dev/sdX`
+
+**Attendu** : message « Disque vierge », aucune partition listée, `wipefs`
+n'affiche aucune signature.
+
+### D2. Arrêt d'un clonage (Zone 4)
+Lancer un clonage Disque → Disque, **Arrêter** vers 1 minute.
+**Attendu** : message « patientez... », fin sans « arrêt forcé », sans
+« Erreur de processus », et sans caractères `[A` dans le journal.
