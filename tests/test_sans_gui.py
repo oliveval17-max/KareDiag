@@ -934,6 +934,56 @@ class TestOrdreDuClonage(unittest.TestCase):
         self.fail("lancer_clonage introuvable")
 
 
+class TestElevationRefusee(unittest.TestCase):
+    """Quand ouvrir la fenêtre restreinte après la tentative pkexec."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.kd = EnvironnementKareDiag()
+        cls.kd.charger("CODES_PKEXEC_ELEVATION_REFUSEE")
+        cls.kd.charger("elevation_refusee")
+
+    def test_refus_ou_fenetre_fermee(self):
+        f = self.kd.env["elevation_refusee"]
+        self.assertTrue(f(126))
+        self.assertTrue(f(127))
+
+    def test_fermeture_normale_ou_plantage_ne_relance_pas(self):
+        f = self.kd.env["elevation_refusee"]
+        self.assertFalse(f(0))
+        self.assertFalse(f(1))
+        self.assertFalse(f(-11))
+
+
+class TestRobustesseAffichage(unittest.TestCase):
+    """Cas limites qui faisaient planter des fenêtres."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.kd = EnvironnementKareDiag()
+
+    def test_tendance_sans_score_exploitable(self):
+        f = methode_de_classe(self.kd, "KAuditCompareWindow", "generer_tendance") \
+            if self._classe_existe("KAuditCompareWindow") else None
+        if f is None:
+            self.skipTest("classe d'audit introuvable")
+
+        class Texte:
+            contenu = ""
+            def setPlainText(self, t):
+                self.contenu = t
+
+        class Fenetre:
+            audits = [{"date": "2026-12-10", "score": "abc"}]
+            txt_tendance = Texte()
+        f(Fenetre)
+        self.assertIn("minimum 0", Fenetre.txt_tendance.contenu)
+
+    def _classe_existe(self, nom):
+        return any(isinstance(n, ast.ClassDef) and n.name == nom
+                   for n in self.kd.arbre.body)
+
+
 class TestProprietaireOriginal(unittest.TestCase):
     """Identification de l'utilisateur d'origine (chown des sorties)."""
 

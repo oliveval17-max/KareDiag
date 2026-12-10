@@ -199,7 +199,23 @@ def elever_application():
             ["pkexec", "env"] + env_args + [sys.executable, script]
         ).returncode
     except Exception:
-        return 1
+        # pkexec absent ou impossible à lancer : même cas qu'un refus.
+        return CODE_PKEXEC_NON_AUTORISE
+
+
+# Codes de pkexec quand l'élévation n'a pas eu lieu : 126 = fenêtre
+# d'authentification fermée ou refusée, 127 = autorisation impossible.
+CODE_PKEXEC_NON_AUTORISE = 126
+CODES_PKEXEC_ELEVATION_REFUSEE = (126, 127)
+
+
+def elevation_refusee(code):
+    """Faut-il ouvrir KareDiag en mode restreint après la tentative
+    d'élévation ? Oui seulement si pkexec n'a pas pu élever (refus,
+    fenêtre fermée). Tout autre code non nul vient de l'instance
+    administrateur elle-même (plantage, erreur fatale déjà affichée) :
+    on ne rouvre alors pas une seconde fenêtre par-dessus."""
+    return code in CODES_PKEXEC_ELEVATION_REFUSEE
 
 
 def bureau_utilisateur():
@@ -3667,6 +3683,8 @@ class KAuditCompareWindow(QDialog):
                 scores.append(int(e.get("score", 0) or 0))
             except Exception:
                 pass
+        if not scores:
+            scores = [0]
         lignes = [
             "Evolution : " + " ".join(morceaux),
             f"Période   : {dates[0]} → {dates[-1]}",
@@ -5365,8 +5383,15 @@ class KClonageWindow(DialogueAvecNettoyage):
                 "Vérifiez que le fichier est lisible (image créée en "
                 "mode administrateur ?) et que sha256sum est installé.")
             return
-        empreinte = donnees.decode("utf-8", "replace").splitlines()[0].split()[0]
-        empreinte = empreinte.lower()
+        lignes_sortie = donnees.decode("utf-8", "replace").split()
+        if not lignes_sortie:
+            self.logg("sha256sum n'a rien renvoyé : empreinte non calculée.")
+            QMessageBox.warning(
+                self, "Échec",
+                "sha256sum n'a renvoyé aucune empreinte.\n"
+                "Vérifiez que le fichier est lisible, puis recommencez.")
+            return
+        empreinte = lignes_sortie[0].lower()
 
         if self.mode_empreinte == "calcul":
             fichier = self.chemin_empreinte + ".sha256"
@@ -7245,8 +7270,8 @@ if __name__ == "__main__":
         # en mode restreint (Zones 3, 4, 8, 9 et 10 ouvertes sans privilèges).
         if os.geteuid() != 0:
             code = elever_application()
-            if code == 0:
-                sys.exit(0)
+            if not elevation_refusee(code):
+                sys.exit(code)
 
         app = QApplication(sys.argv)
         try:
