@@ -1,6 +1,6 @@
-# Tests manuels de la branche `fiabilisation`
+# Tests manuels de KareDiag
 
-Les 89 tests automatiques vérifient la logique. Ceux-ci vérifient ce qu'un
+Les tests automatiques (`python3 tests/test_sans_gui.py`) vérifient la logique. Ceux-ci vérifient ce qu'un
 programme ne peut pas vérifier seul : le vrai pkexec, les vrais disques et
 l'interface. Faites-les dans l'ordre. Notez pour chacun : OK, KO, ou
 « pas pu tester ».
@@ -12,13 +12,13 @@ l'interface. Faites-les dans l'ordre. Notez pour chacun : OK, KO, ou
 ## 0. Préparation (une seule fois)
 
 ```bash
-git clone --branch fiabilisation https://github.com/oliveval17-max/KareDiag.git ~/KareDiag-test
+git clone https://github.com/oliveval17-max/KareDiag.git ~/KareDiag-test
 cd ~/KareDiag-test
 python3 tests/test_sans_gui.py
 python3 karediag.py
 ```
 
-Sans réseau ni `git` : téléchargez le ZIP de la branche, décompressez-le, puis
+Sans réseau ni `git` : téléchargez le ZIP du dépôt, décompressez-le, puis
 lancez `python3 karediag.py` depuis le dossier décompressé. Cela ne remplace
 pas la version déjà installée par le paquet.
 
@@ -127,7 +127,7 @@ Zone 4 : choisissez la clé Live comme **destination**. **Attendu** : refus.
 - En cas de KO : une capture d'écran, et si possible `~/.karediag/erreurs.log`.
 - Votre distribution et sa version (`cat /etc/os-release`).
 
-## D. À vérifier après les corrections faites pendant les tests
+## D. Clonage, formatage et reprise (validés sur la version 8.7.x)
 
 ### D1. Suppression de toutes les partitions (Zone 7), disque de test
 Le script d'effacement a changé (partitions d'abord, puis table ; un échec de
