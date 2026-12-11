@@ -1470,3 +1470,54 @@ class TestDemontageMontagesMultiples(unittest.TestCase):
         faux = FauxSubprocess([], swap=True)
         self.assertEqual(self.lancer(faux), [])
         self.assertTrue(any("swapoff" in c for c in faux.appels))
+
+
+class TestCopieParBlocs(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.kd = EnvironnementKareDiag()
+        import shutil as _shutil
+        cls.kd.env["shutil"] = _shutil
+        cls.kd.charger("TAILLE_BLOC_COPIE")
+        cls.f = staticmethod(cls.kd.charger("copier_fichier_par_blocs"))
+
+    def setUp(self):
+        self.dossier = tempfile.mkdtemp()
+        self.source = os.path.join(self.dossier, "source.bin")
+        self.donnees = os.urandom(10_000)
+        with open(self.source, "wb") as f:
+            f.write(self.donnees)
+        os.utime(self.source, (1_000_000_000, 1_000_000_000))
+        self.cible = os.path.join(self.dossier, "cible.bin")
+
+    def test_copie_complete_et_date_conservee(self):
+        self.assertTrue(self.f(self.source, self.cible, taille_bloc=1024))
+        with open(self.cible, "rb") as f:
+            self.assertEqual(f.read(), self.donnees)
+        self.assertEqual(int(os.stat(self.cible).st_mtime), 1_000_000_000)
+
+    def test_interface_rendue_entre_les_blocs(self):
+        appels = []
+        self.f(self.source, self.cible, apres_bloc=lambda: appels.append(1),
+               taille_bloc=1024)
+        self.assertEqual(len(appels), 10)  # 10 000 octets / 1 024
+
+    def test_arret_en_cours_de_copie_supprime_le_fichier_incomplet(self):
+        compteur = []
+
+        def arret():
+            compteur.append(1)
+            return len(compteur) >= 3
+
+        self.assertFalse(self.f(self.source, self.cible, doit_arreter=arret,
+                                taille_bloc=1024))
+        self.assertFalse(os.path.exists(self.cible))
+        self.assertTrue(os.path.exists(self.source))
+
+    def test_ne_remplace_jamais_un_fichier_existant(self):
+        with open(self.cible, "wb") as f:
+            f.write(b"precieux")
+        with self.assertRaises(FileExistsError):
+            self.f(self.source, self.cible)
+        with open(self.cible, "rb") as f:
+            self.assertEqual(f.read(), b"precieux")

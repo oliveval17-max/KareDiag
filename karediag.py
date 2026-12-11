@@ -2958,6 +2958,41 @@ udevadm settle
 """
 
 
+TAILLE_BLOC_COPIE = 4 * 1024 * 1024
+
+
+def copier_fichier_par_blocs(source, cible, doit_arreter=None, apres_bloc=None,
+                             taille_bloc=TAILLE_BLOC_COPIE):
+    """Copie un fichier par blocs (métadonnées conservées, comme copy2).
+
+    Entre deux blocs, appelle apres_bloc() (pour garder l'interface vivante)
+    puis doit_arreter() : si celle-ci est vraie, la copie s'arrête et le
+    fichier incomplet est supprimé. Renvoie True si la copie est complète,
+    False si elle a été interrompue ; les erreurs de lecture ou d'écriture
+    sont propagées à l'appelant.
+    """
+    interrompu = False
+    with open(source, "rb") as src, open(cible, "xb") as dst:
+        while True:
+            bloc = src.read(taille_bloc)
+            if not bloc:
+                break
+            dst.write(bloc)
+            if apres_bloc:
+                apres_bloc()
+            if doit_arreter and doit_arreter():
+                interrompu = True
+                break
+    if interrompu:
+        try:
+            os.remove(cible)
+        except OSError:
+            pass
+        return False
+    shutil.copystat(source, cible)
+    return True
+
+
 def demonter_chemin(chemin_part, log_fn=None):
     erreurs = []
     r = None
@@ -5372,7 +5407,13 @@ class KClonageWindow(DialogueAvecNettoyage):
             )
             return
 
-        tailles = {b["nom"]: b["taille"] for b in self.blocs if isinstance(b["taille"], int)}
+        # Tailles relues à l'instant : les disques ont pu être débranchés ou
+        # remplacés depuis l'ouverture de la fenêtre.
+        try:
+            blocs_actuels = lister_blocs() or self.blocs
+        except Exception:
+            blocs_actuels = self.blocs
+        tailles = {b["nom"]: b["taille"] for b in blocs_actuels if isinstance(b["taille"], int)}
         if type_src == "fichier":
             taille_src = os.path.getsize(src)
         else:
@@ -6278,7 +6319,16 @@ class KSauvetageWindow(DialogueAvecNettoyage):
                     os.makedirs(dossier_cible, exist_ok=True)
                     a_rendre.append(dossier_cible)
                 cible_finale = nom_destination_unique(cible)
-                shutil.copy2(source, cible_finale)
+                complet = copier_fichier_par_blocs(
+                    source, cible_finale,
+                    doit_arreter=lambda: self.arret,
+                    apres_bloc=QApplication.processEvents)
+                if not complet:
+                    # Arrêt demandé en cours de copie : fichier incomplet
+                    # déjà supprimé, on s'arrête là.
+                    self.logg(f"Sauvetage interrompu à la demande "
+                              f"({i - 1}/{total} fichiers copiés en entier).")
+                    break
                 a_rendre.append(cible_finale)
                 copies_ok += 1
                 octets_ok += taille
