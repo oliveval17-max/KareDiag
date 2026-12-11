@@ -820,8 +820,14 @@ class TestJournalDdrescue(unittest.TestCase):
                     "cle_clonage", "analyser_journal_ddrescue",
                     "decision_reprise", "identite_source_clonage",
                     "preparer_journal_clonage", "lire_etat_journal_clonage",
-                    "supprimer_journal_clonage"):
+                    "supprimer_journal_clonage", "identite_depuis_lsblk",
+                    "identite_destination_clonage", "identite_peripherique",
+                    "empreinte_debut_source", "source_modifiee",
+                    "chemin_empreinte", "lire_empreinte_clonage",
+                    "ecrire_empreinte_clonage", "TAILLE_EMPREINTE_SOURCE"):
             cls.kd.charger(nom)
+        cls.kd.env["stat"] = __import__("stat")
+        cls.kd.env["re"] = __import__("re")
 
     def setUp(self):
         self.d = tempfile.mkdtemp()
@@ -857,14 +863,70 @@ class TestJournalDdrescue(unittest.TestCase):
 
     def test_cle_stable_et_discriminante(self):
         f = self.kd.env["cle_clonage"]
-        a = f("/dev/sdb", "/dev/sdc", "S/N1", 1000)
-        self.assertEqual(a, f("/dev/sdb", "/dev/sdc", "S/N1", 1000))
+        a = f("bloc:S1", "bloc:S2", 1000)
+        self.assertEqual(a, f("bloc:S1", "bloc:S2", 1000))
         self.assertEqual(len(a), 16)
-        for autre in (f("/dev/sdb", "/dev/sdd", "S/N1", 1000),
-                      f("/dev/sdx", "/dev/sdc", "S/N1", 1000),
-                      f("/dev/sdb", "/dev/sdc", "S/N2", 1000),   # autre disque sous le même nom
-                      f("/dev/sdb", "/dev/sdc", "S/N1", 2000)):
+        for autre in (f("bloc:S1", "bloc:S3", 1000),    # autre destination
+                      f("bloc:S9", "bloc:S2", 1000),    # autre source
+                      f("bloc:S2", "bloc:S1", 1000),    # sens inversé
+                      f("bloc:S1", "bloc:S2", 2000)):   # autre taille
             self.assertNotEqual(a, autre)
+
+    def test_identite_avec_serie_ne_depend_pas_du_nom(self):
+        f = self.kd.env["identite_depuis_lsblk"]
+        ligne = "WD-WMAYUA987236  500107862016 WDC\\x20WD5000AAKX\n"
+        self.assertEqual(f("/dev/sda", ligne), f("/dev/sdb", ligne))
+
+    def test_identite_sans_serie_depend_du_nom(self):
+        f = self.kd.env["identite_depuis_lsblk"]
+        ligne = "  16008609792 USB\\x20DISK\n"
+        self.assertNotEqual(f("/dev/sdb", ligne), f("/dev/sdc", ligne))
+
+    def test_identite_wwn_seul_suffit(self):
+        f = self.kd.env["identite_depuis_lsblk"]
+        ligne = " 0x5000c5000000abcd 500107862016 DISQUE\n"
+        self.assertEqual(f("/dev/sda", ligne), f("/dev/sdz", ligne))
+
+    def test_identite_lsblk_muet(self):
+        f = self.kd.env["identite_depuis_lsblk"]
+        self.assertIn("/dev/sda", f("/dev/sda", ""))
+
+    def test_empreinte_du_debut_de_la_source(self):
+        f = self.kd.env["empreinte_debut_source"]
+        img = os.path.join(self.d, "src.img")
+        with open(img, "wb") as fh:
+            fh.write(b"A" * 5000)
+        a = f(img)
+        self.assertEqual(len(a), 64)
+        with open(img, "r+b") as fh:
+            fh.write(b"B")
+        self.assertNotEqual(a, f(img))
+        self.assertIsNone(f(os.path.join(self.d, "inexistante")))
+
+    def test_source_modifiee(self):
+        f = self.kd.env["source_modifiee"]
+        self.assertFalse(f("a" * 64, "a" * 64))
+        self.assertTrue(f("a" * 64, "b" * 64))
+        self.assertFalse(f(None, "b" * 64))   # pas d'empreinte enregistrée
+        self.assertFalse(f("a" * 64, None))   # source illisible
+
+    def test_empreinte_enregistree_puis_supprimee_avec_le_journal(self):
+        src = os.path.join(self.d, "src.img")
+        open(src, "w").close()
+        journal, _ = self.kd.env["preparer_journal_clonage"](src, "/dev/sdc", 0)
+        empreinte = "c" * 64
+        self.assertIsNone(self.kd.env["ecrire_empreinte_clonage"](journal, empreinte))
+        self.assertEqual(self.kd.env["lire_empreinte_clonage"](journal), empreinte)
+        self.assertIsNone(self.kd.env["supprimer_journal_clonage"](journal))
+        self.assertIsNone(self.kd.env["lire_empreinte_clonage"](journal))
+
+    def test_empreinte_corrompue_ignoree(self):
+        src = os.path.join(self.d, "src.img")
+        open(src, "w").close()
+        journal, _ = self.kd.env["preparer_journal_clonage"](src, "/dev/sdc", 0)
+        with open(self.kd.env["chemin_empreinte"](journal), "w") as fh:
+            fh.write("n'importe quoi")
+        self.assertIsNone(self.kd.env["lire_empreinte_clonage"](journal))
 
     def test_identite_d_une_image_change_si_elle_change(self):
         f = self.kd.env["identite_source_clonage"]

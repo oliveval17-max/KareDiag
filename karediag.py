@@ -2695,6 +2695,35 @@ def nettoyer_sortie_terminal(texte):
 DOSSIER_CLONAGES = os.path.join(HISTORY_DIR, "clonages")
 
 
+def identite_depuis_lsblk(chemin, sortie):
+    """Identité d'un périphérique d'après « lsblk -dnr -o SERIAL,WWN,SIZE,MODEL ».
+
+    Avec un numéro de série ou un WWN, l'identité ne dépend PAS du nom
+    (/dev/sda ou /dev/sdb change d'un branchement à l'autre) : un clonage
+    interrompu est retrouvé quel que soit le nom reçu au rebranchement. Sans
+    numéro de série (clés bon marché), le nom entre dans l'identité : deux
+    clés identiques ne doivent pas être confondues.
+
+    En mode « brut », un champ vide est une chaîne vide entre deux espaces :
+    on découpe donc sur l'espace simple, sans retirer les espaces du début."""
+    lignes = sortie.strip("\n").splitlines()
+    ligne = lignes[0] if lignes else ""
+    champs = ligne.split(" ")
+    if len(champs) >= 4 and (champs[0] or champs[1]):
+        return "bloc:" + ligne
+    return f"bloc-sans-serie:{chemin}:{ligne}"
+
+
+def identite_peripherique(chemin):
+    try:
+        res = subprocess.run(
+            ["lsblk", "-dnr", "-o", "SERIAL,WWN,SIZE,MODEL", chemin],
+            capture_output=True, text=True, timeout=15)
+        return identite_depuis_lsblk(chemin, res.stdout)
+    except Exception:
+        return "inconnue"
+
+
 def identite_source_clonage(src):
     """Texte qui identifie la source : un autre disque, ou une image modifiée,
     ne doit jamais reprendre le journal d'un clonage précédent."""
@@ -2702,19 +2731,73 @@ def identite_source_clonage(src):
         if os.path.isfile(src):
             st = os.stat(src)
             return f"fichier:{st.st_size}:{st.st_mtime_ns}"
-        res = subprocess.run(
-            ["lsblk", "-dnr", "-o", "SERIAL,WWN,SIZE,MODEL,UUID,PARTUUID", src],
-            capture_output=True, text=True, timeout=15
-        )
-        return "bloc:" + res.stdout.strip()
-    except Exception:
+    except OSError:
         return "inconnue"
+    return identite_peripherique(src)
 
 
-def cle_clonage(src, dst, identite_src, taille_src):
-    """Clé courte et stable d'un clonage (source, destination, identité)."""
-    brut = "\0".join([str(src), str(dst), str(identite_src), str(taille_src)])
+def identite_destination_clonage(dst):
+    """Identité de la destination : un disque (par son numéro de série) ou le
+    chemin d'une image (dont la taille change pendant l'écriture)."""
+    try:
+        if stat.S_ISBLK(os.stat(dst).st_mode):
+            return identite_peripherique(dst)
+    except OSError:
+        pass
+    return "fichier:" + os.path.abspath(dst)
+
+
+def cle_clonage(identite_src, identite_dst, taille_src):
+    """Clé courte et stable d'un clonage (identités de source et de
+    destination, taille de la source)."""
+    brut = "\0".join([str(identite_src), str(identite_dst), str(taille_src)])
     return hashlib.sha256(brut.encode("utf-8", "replace")).hexdigest()[:16]
+
+
+# Empreinte du début de la source : si elle a changé entre l'interruption et
+# la reprise (disque reformaté, modifié), reprendre mélangerait deux contenus.
+TAILLE_EMPREINTE_SOURCE = 1024 * 1024
+
+
+def empreinte_debut_source(src):
+    """SHA-256 du premier Mo de la source (None si illisible)."""
+    try:
+        with open(src, "rb") as f:
+            return hashlib.sha256(f.read(TAILLE_EMPREINTE_SOURCE)).hexdigest()
+    except OSError:
+        return None
+
+
+def source_modifiee(enregistree, actuelle):
+    """Vrai seulement si les deux empreintes existent et diffèrent."""
+    return bool(enregistree and actuelle and enregistree != actuelle)
+
+
+def chemin_empreinte(journal):
+    return journal + ".empreinte"
+
+
+def lire_empreinte_clonage(journal):
+    try:
+        with en_tant_qu_utilisateur_original():
+            with open(chemin_empreinte(journal), "r", encoding="ascii") as f:
+                texte = f.read().strip()
+        return texte if re.fullmatch(r"[0-9a-f]{64}", texte) else None
+    except (OSError, UnicodeDecodeError):
+        return None
+
+
+def ecrire_empreinte_clonage(journal, empreinte):
+    """Enregistre l'empreinte à côté du journal ; renvoie une erreur ou None."""
+    if not empreinte:
+        return None
+    try:
+        with en_tant_qu_utilisateur_original():
+            with open(chemin_empreinte(journal), "w", encoding="ascii") as f:
+                f.write(empreinte + "\n")
+    except OSError as e:
+        return str(e)
+    return None
 
 
 def analyser_journal_ddrescue(texte):
@@ -2769,7 +2852,9 @@ def preparer_journal_clonage(src, dst, taille_src):
     """
     journal = os.path.join(
         DOSSIER_CLONAGES,
-        "ddrescue_" + cle_clonage(src, dst, identite_source_clonage(src), taille_src) + ".log")
+        "ddrescue_" + cle_clonage(identite_source_clonage(src),
+                                  identite_destination_clonage(dst),
+                                  taille_src) + ".log")
     try:
         rendre_dossier_historique_a_utilisateur()
         with en_tant_qu_utilisateur_original():
@@ -2795,13 +2880,14 @@ def lire_etat_journal_clonage(journal):
 
 def supprimer_journal_clonage(journal):
     """Supprime un journal ; renvoie un message d'erreur ou None."""
-    try:
-        with en_tant_qu_utilisateur_original():
-            os.remove(journal)
-    except FileNotFoundError:
-        pass
-    except OSError as e:
-        return str(e)
+    for fichier in (journal, chemin_empreinte(journal)):
+        try:
+            with en_tant_qu_utilisateur_original():
+                os.remove(fichier)
+        except FileNotFoundError:
+            pass
+        except OSError as e:
+            return str(e)
     return None
 
 
@@ -5311,20 +5397,27 @@ class KClonageWindow(DialogueAvecNettoyage):
         etat = lire_etat_journal_clonage(journal)
         decision = decision_reprise(
             etat, type_dst == "fichier" and os.path.exists(dst), type_dst == "fichier")
+        empreinte_actuelle = empreinte_debut_source(src)
         reprise = False
         if decision == "reprise_possible":
+            changee = source_modifiee(lire_empreinte_clonage(journal), empreinte_actuelle)
             boite = QMessageBox(self)
-            boite.setIcon(QMessageBox.Question)
+            boite.setIcon(QMessageBox.Warning if changee else QMessageBox.Question)
             boite.setWindowTitle("Clonage interrompu retrouvé")
-            boite.setText(
+            texte = (
                 f"Un clonage précédent de {src} vers {dst} a été interrompu :\n"
                 f"{taille_humaine(etat['recupere'])} récupérés sur "
-                f"{taille_humaine(etat['total'])}.\n\n"
-                "Reprendre là où il s'était arrêté ?")
+                f"{taille_humaine(etat['total'])}.\n\n")
+            if changee:
+                texte += (
+                    "⚠ Le début du disque source a CHANGÉ depuis l'interruption "
+                    "(reformatage ou modification).\nReprendre mélangerait deux "
+                    "contenus différents : repartir de zéro est recommandé.\n\n")
+            boite.setText(texte + "Reprendre là où il s'était arrêté ?")
             bouton_reprise = boite.addButton("Reprendre", QMessageBox.AcceptRole)
             bouton_zero = boite.addButton("Repartir de zéro", QMessageBox.DestructiveRole)
             boite.addButton(QMessageBox.Cancel)
-            boite.setDefaultButton(bouton_reprise)
+            boite.setDefaultButton(bouton_zero if changee else bouton_reprise)
             boite.exec_()
             choisi = boite.clickedButton()
             if choisi is bouton_reprise:
@@ -5343,6 +5436,10 @@ class KClonageWindow(DialogueAvecNettoyage):
             self.logg("Ancien journal de clonage supprimé : nouveau clonage complet.")
         elif reprise:
             self.logg("Reprise du clonage interrompu (journal conservé).")
+        if not reprise or lire_empreinte_clonage(journal) is None:
+            # Nouveau clonage (ou ancien journal sans empreinte) : on retient
+            # l'empreinte du début de la source pour une éventuelle reprise.
+            ecrire_empreinte_clonage(journal, empreinte_actuelle)
 
         if type_dst == "fichier" and os.path.exists(dst) and not reprise:
             reponse_image = QMessageBox.question(

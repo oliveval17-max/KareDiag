@@ -165,3 +165,19 @@ Le script de formatage a été réécrit (disque passé en argument). Formatez l
 disque de test en ext4, puis en NTFS, puis en FAT32.
 **Attendu** : « Formatage réussi » à chaque fois, et `lsblk -f /dev/sdX` montre
 une partition avec l'étiquette KAREDIAG.
+
+### D6. Reprise d'un clonage : disques rebranchés, source modifiée (Zone 4)
+Disques de test uniquement (le test 3 écrit sur le disque SOURCE de test).
+1. Clonage Disque → Disque (source WD, destination Seagate, noms vérifiés avec
+   `lsblk -o NAME,SIZE,MODEL`). **Arrêter** après environ 30 secondes.
+2. **Débranchez puis rebranchez** les deux disques, dans l'autre ordre si
+   possible, pour qu'ils changent de nom (`sda` ↔ `sdb`). Relancez le même
+   clonage avec les nouveaux noms.
+   **Attendu** : la boîte « Clonage interrompu retrouvé » apparaît (avant,
+   elle n'apparaissait pas quand les noms avaient changé). **Arrêter** à nouveau.
+3. Modifiez le début du disque source de test (**vérifiez son nom !**) :
+   `sudo dd if=/dev/zero of=/dev/sdX bs=1M count=1` (ne touchez qu'au WD ou au
+   Seagate de test, jamais au disque système).
+   Relancez le même clonage.
+   **Attendu** : la boîte affiche « ⚠ Le début du disque source a CHANGÉ... »
+   et « Repartir de zéro » est le bouton par défaut.
