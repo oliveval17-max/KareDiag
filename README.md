@@ -1,8 +1,8 @@
 # 🩺 KareDiag
 
-**KareDiag V-8.7.0** — Logiciel de maintenance, de diagnostic et de sauvetage de disques pour Linux, en un seul fichier Python (`karediag.py`), interface 100 % française à thème sombre.
+**KareDiag V-8.7.1** — Logiciel de maintenance, de diagnostic et de sauvetage de disques pour Linux, en un seul fichier Python (`karediag.py`), interface 100 % française à thème sombre.
 
-*Conception : oliveval17-max avec Mistral Vibe Code — optimisé pour Debian et dérivés 🇫🇷*
+*Conception : oliveval17-max avec Mistral Vibe Code et Claude (Anthropic) — optimisé pour Debian et dérivés 🇫🇷*
 
 > KareDiag est conçu pour **Debian et ses dérivés**, et validé au quotidien sur **Linux Mint** et **MX Linux**. Il fonctionne sur n'importe quelle distribution à base de Debian/Ubuntu disposant des prérequis ci-dessous. L'interface s'adapte à votre système : la distribution réelle est détectée et affichée dans le titre de la fenêtre, et la Zone 15 s'adapte à votre carte mère et à votre matériel (capteurs génériques + configuration automatique par modèle de puce, GPU NVIDIA inclus).
 
@@ -66,7 +66,7 @@ Construisez puis installez le paquet (voir [deb/README.md](deb/README.md)) :
 
 ```bash
 ./deb/construire_deb.sh
-sudo apt install ./karediag_8.7.0_all.deb
+sudo apt install ./karediag_8.7.1_all.deb
 ```
 
 Le paquet installe tout au niveau système (`/usr/bin/karediag`, icône et lanceur partagés).
@@ -147,4 +147,4 @@ KareDiag est un logiciel libre distribué sous licence **GNU GPL v3 ou ultérieu
 
 ## ✒️ Crédits
 
-KareDiag — **oliveval17-max avec Mistral Vibe Code** : KareDiag V-8.7.0 optimisé pour Debian et dérivés 🇫🇷
+KareDiag — **oliveval17-max avec Mistral Vibe Code et Claude (Anthropic)** : KareDiag V-8.7.1 optimisé pour Debian et dérivés 🇫🇷
