@@ -1,10 +1,10 @@
 # 🩺 KareDiag
 
-**KareDiag V-8.6.6** — Logiciel de maintenance, de diagnostic et de sauvetage de disques pour Linux, en un seul fichier Python (`karediag.py`), interface 100 % française à thème sombre.
+**KareDiag V-8.7.0** — Logiciel de maintenance, de diagnostic et de sauvetage de disques pour Linux, en un seul fichier Python (`karediag.py`), interface 100 % française à thème sombre.
 
-*Conception : oliveval17-max avec Mistral Vibe Code — optimisé pour Kaisen Linux 🇫🇷*
+*Conception : oliveval17-max avec Mistral Vibe Code — optimisé pour Debian et dérivés 🇫🇷*
 
-> KareDiag est conçu pour **Kaisen Linux** (base Debian) et validé au quotidien sur **Linux Mint**. Il fonctionne sur n'importe quelle distribution à base de Debian/Ubuntu disposant des prérequis ci-dessous. L'interface s'adapte à votre système : la distribution réelle est détectée et affichée dans le titre de la fenêtre, et la Zone 15 s'adapte à votre carte mère et à votre matériel (capteurs génériques + configuration automatique par modèle de puce, GPU NVIDIA inclus).
+> KareDiag est conçu pour **Debian et ses dérivés**, et validé au quotidien sur **Linux Mint** et **MX Linux**. Il fonctionne sur n'importe quelle distribution à base de Debian/Ubuntu disposant des prérequis ci-dessous. L'interface s'adapte à votre système : la distribution réelle est détectée et affichée dans le titre de la fenêtre, et la Zone 15 s'adapte à votre carte mère et à votre matériel (capteurs génériques + configuration automatique par modèle de puce, GPU NVIDIA inclus).
 
 ---
 
@@ -66,14 +66,14 @@ Construisez puis installez le paquet (voir [deb/README.md](deb/README.md)) :
 
 ```bash
 ./deb/construire_deb.sh
-sudo apt install ./karediag_8.6.6_all.deb
+sudo apt install ./karediag_8.7.0_all.deb
 ```
 
 Le paquet installe tout au niveau système (`/usr/bin/karediag`, icône et lanceur partagés).
 
 ### Prérequis
 
-Debian/Ubuntu/Mint/Kaisen :
+Debian/Ubuntu/Mint/MX Linux :
 
 ```bash
 sudo apt install python3 python3-pyqt5 policykit-1 smartmontools \
@@ -118,6 +118,8 @@ Rechargez KareDiag : la Zone 15 remonte températures, ventilateurs et tensions.
 
 **J'ai lancé KareDiag avec sudo et le lanceur ne s'installe pas.** C'est voulu : avec sudo, KareDiag refuse d'écrire dans vos fichiers personnels. Lancez-le **sans sudo** — il s'élève lui-même proprement.
 
+**Puis-je cloner un disque de 1 To vers un disque plus petit ?** Pas avec la Zone 4 : elle copie secteur par secteur et exige une destination au moins aussi grande que la source. Pour ne copier que les données utilisées (clonage « intelligent »), utilisez **Clonezilla** ; c'est volontairement hors du périmètre de KareDiag, qui reste simple. Sur un disque défaillant, faites d'abord l'image complète avec la Zone 4, puis travaillez sur la copie.
+
 **Mon GPU NVIDIA n'apparaît pas.** Vérifiez `nvidia-smi` en terminal. Sans pilote NVIDIA installé, la section GPU est absente de la Zone 15 (comportement normal).
 
 ---
@@ -145,4 +147,4 @@ KareDiag est un logiciel libre distribué sous licence **GNU GPL v3 ou ultérieu
 
 ## ✒️ Crédits
 
-KareDiag — **oliveval17-max avec Mistral Vibe Code** : KareDiag V-8.6.6 optimisé pour Kaisen Linux 🇫🇷
+KareDiag — **oliveval17-max avec Mistral Vibe Code** : KareDiag V-8.7.0 optimisé pour Debian et dérivés 🇫🇷

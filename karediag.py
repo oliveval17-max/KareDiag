@@ -18,13 +18,19 @@
 
 import sys
 import re
+import ast
+import contextlib
 import subprocess
 import json
 import os
 import shlex
+import stat
 import shutil
 import glob
 import getpass
+import hashlib
+import tempfile
+import traceback
 import pwd
 import time
 from datetime import datetime
@@ -41,7 +47,7 @@ from PyQt5.QtGui import (QColor, QBrush, QIcon, QPixmap, QPainter, QPen,
                          QFont, QPainterPath)
 
 NOM_APPLICATION = "KareDiag"
-VERSION_APPLICATION = "8.6.6"
+VERSION_APPLICATION = "8.7.0"
 
 
 # ============================================================
@@ -111,6 +117,45 @@ def rendre_proprietaire(chemin, log_fn=None):
             log_fn(f"chown impossible : {e}")
 
 
+@contextlib.contextmanager
+def en_tant_qu_utilisateur_original():
+    """Abandonne temporairement les droits root pour écrire chez l'utilisateur.
+
+    KareDiag tourne en root (pkexec). Écrit en root dans le dossier
+    personnel, un fichier suit les liens symboliques : un programme
+    malveillant de l'utilisateur pourrait y placer un lien vers un fichier
+    système, qui serait alors écrasé. Dans ce bloc, le processus agit avec
+    l'identité de l'utilisateur d'origine : ses fichiers lui appartiennent
+    dès leur création, et un lien piégé donne « Permission refusée ».
+
+    Sans effet si KareDiag n'est pas root ou si l'utilisateur d'origine est
+    inconnu (ou est root lui-même). Les droits root sont toujours restaurés
+    en sortie, même en cas d'erreur.
+    """
+    cible = uid_proprietaire_original() if est_root() else None
+    if cible is None or cible[0] == 0:
+        yield
+        return
+    uid, gid = cible
+    anciens_groupes = os.getgroups()
+    try:
+        os.initgroups(pwd.getpwuid(uid).pw_name, gid)
+        os.setegid(gid)
+        os.seteuid(uid)
+    except BaseException:
+        # Abandon incomplet : on revient à root, puis on signale l'échec.
+        os.seteuid(0)
+        os.setegid(0)
+        os.setgroups(anciens_groupes)
+        raise
+    try:
+        yield
+    finally:
+        os.seteuid(0)
+        os.setegid(0)
+        os.setgroups(anciens_groupes)
+
+
 def dossier_cree_par_dialogue(chemin, instant_avant):
     """True si chemin est un dossier apparu depuis instant_avant — signature
     typique d'un dossier créé par le dialogue de sélection pendant qu'il
@@ -155,7 +200,23 @@ def elever_application():
             ["pkexec", "env"] + env_args + [sys.executable, script]
         ).returncode
     except Exception:
-        return 1
+        # pkexec absent ou impossible à lancer : même cas qu'un refus.
+        return CODE_PKEXEC_NON_AUTORISE
+
+
+# Codes de pkexec quand l'élévation n'a pas eu lieu : 126 = fenêtre
+# d'authentification fermée ou refusée, 127 = autorisation impossible.
+CODE_PKEXEC_NON_AUTORISE = 126
+CODES_PKEXEC_ELEVATION_REFUSEE = (126, 127)
+
+
+def elevation_refusee(code):
+    """Faut-il ouvrir KareDiag en mode restreint après la tentative
+    d'élévation ? Oui seulement si pkexec n'a pas pu élever (refus,
+    fenêtre fermée). Tout autre code non nul vient de l'instance
+    administrateur elle-même (plantage, erreur fatale déjà affichée) :
+    on ne rouvre alors pas une seconde fenêtre par-dessus."""
+    return code in CODES_PKEXEC_ELEVATION_REFUSEE
 
 
 def bureau_utilisateur():
@@ -428,7 +489,7 @@ class KPVWindow(QDialog):
 
 # ============================================================
 # KareDiag - Zone 11 : vérification des mises à jour et paquets
-# (Debian/Kaisen : APT/DPKG — contrôles sans modification)
+# (Debian et dérivés : APT/DPKG — contrôles sans modification)
 # ============================================================
 class KMAJWindow(QDialog):
     """Zone 11 : état des mises à jour et santé des paquets APT/DPKG."""
@@ -547,7 +608,7 @@ class KMAJWindow(QDialog):
     def lancer_maj_listes(self):
         if shutil.which("apt-get") is None:
             self.log("[KO] apt-get introuvable : vérification réservée aux "
-                     "distributions à base de Debian (Kaisen Linux).")
+                     "distributions à base de Debian (Debian, Ubuntu, Mint...).")
             return
         self.set_boutons(False)
         self.log(f"\n[{datetime.now().strftime('%H:%M:%S')}] "
@@ -564,7 +625,7 @@ class KMAJWindow(QDialog):
     def lister_maj_disponibles(self):
         if shutil.which("apt") is None:
             self.log("[KO] apt introuvable : vérification réservée aux "
-                     "distributions à base de Debian (Kaisen Linux).")
+                     "distributions à base de Debian (Debian, Ubuntu, Mint...).")
             return
         self.set_boutons(False)
         self.log("\n[*] Recherche des paquets à mettre à jour...")
@@ -611,7 +672,7 @@ class KMAJWindow(QDialog):
     def lister_orphelins(self):
         if shutil.which("apt-get") is None:
             self.log("[KO] apt-get introuvable : vérification réservée aux "
-                     "distributions à base de Debian (Kaisen Linux).")
+                     "distributions à base de Debian (Debian, Ubuntu, Mint...).")
             return
         self.set_boutons(False)
         self.log("\n[*] Recherche des paquets orphelins (simulation d'autoremove)...")
@@ -636,7 +697,29 @@ class KMAJWindow(QDialog):
 # KareDiag - Zone 12 : journal d'exécution direct (journalctl)
 # Affichage en temps réel avec filtres, priorités et export.
 # ============================================================
-class KJournalWindow(QDialog):
+class DialogueAvecNettoyage(QDialog):
+    """Fenêtre qui arrête ses outils à la fermeture, quelle que soit la façon.
+
+    Qt n'appelle closeEvent que si la fenêtre est fermée par la croix. La
+    touche Échap, elle, passe par reject() → done() et laisse les outils
+    (PhotoRec, ddrescue, badblocks...) tourner en tâche de fond, en root,
+    dans une fenêtre devenue invisible. Les sous-classes définissent
+    nettoyer_a_la_fermeture(), qui doit pouvoir être appelée deux fois.
+    """
+
+    def nettoyer_a_la_fermeture(self):
+        pass
+
+    def done(self, resultat):
+        self.nettoyer_a_la_fermeture()
+        super().done(resultat)
+
+    def closeEvent(self, event):
+        self.nettoyer_a_la_fermeture()
+        event.accept()
+
+
+class KJournalWindow(DialogueAvecNettoyage):
     """Zone 12 : suivi en direct du journal système via journalctl."""
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -877,9 +960,8 @@ class KJournalWindow(QDialog):
             QMessageBox.critical(self, "Erreur",
                                  f"Erreur lors de l'enregistrement :\n{e}")
 
-    def closeEvent(self, event):
+    def nettoyer_a_la_fermeture(self):
         self.arreter_suivi()
-        event.accept()
 
 
 # ============================================================
@@ -888,7 +970,7 @@ class KJournalWindow(QDialog):
 # ============================================================
 UNITS_FAUX_POSITIF_LIVE = ("casper", "live-boot", "live-tools", "livesys")
 MOTIF_FAUX_POSITIF_LIVE = re.compile(
-    r"\b(casper|live-boot|livesys)\b", re.IGNORECASE)
+    r"\b(casper|live-boot|live-tools|livesys)\b", re.IGNORECASE)
 MOTIF_BENIN_NOYAU = re.compile(
     r"\bnvme\d+\s*:.*shutdown timeout set to \d+ seconds", re.IGNORECASE)
 
@@ -1379,6 +1461,42 @@ RAILS_PAR_PUCE = {
 }
 
 
+def evaluer_expression_arithmetique(texte):
+    """Calcule une expression avec + - * / et parenthèses, SANS eval().
+
+    Renvoie un float, ou None si l'expression est invalide, trop longue
+    ou contient autre chose (puissances, appels, noms...). Un eval() même
+    filtré restait dangereux : « 9**9**9 » passait le filtre et gelait
+    l'application au démarrage.
+    """
+    if not isinstance(texte, str) or len(texte) > 200:
+        return None
+
+    def calculer(noeud):
+        if isinstance(noeud, ast.Constant) and type(noeud.value) in (int, float):
+            return float(noeud.value)
+        if isinstance(noeud, ast.UnaryOp) and isinstance(noeud.op, (ast.UAdd, ast.USub)):
+            valeur = calculer(noeud.operand)
+            return valeur if isinstance(noeud.op, ast.UAdd) else -valeur
+        if isinstance(noeud, ast.BinOp):
+            gauche = calculer(noeud.left)
+            droite = calculer(noeud.right)
+            if isinstance(noeud.op, ast.Add):
+                return gauche + droite
+            if isinstance(noeud.op, ast.Sub):
+                return gauche - droite
+            if isinstance(noeud.op, ast.Mult):
+                return gauche * droite
+            if isinstance(noeud.op, ast.Div):
+                return gauche / droite
+        raise ValueError("expression non autorisée")
+
+    try:
+        return calculer(ast.parse(texte.strip(), mode="eval").body)
+    except Exception:
+        return None
+
+
 def lire_rails_sensors3_conf(chemin="/etc/sensors3.conf"):
     """Lit une configuration lm-sensors : pour chaque section « chip "..." »,
     recueille les libellés (« label inN \"Nom\" ») et les ratios
@@ -1416,11 +1534,9 @@ def lire_rails_sensors3_conf(chemin="/etc/sensors3.conf"):
             quotient = expression.replace("@", "1")
             if not re.fullmatch(r"[0-9.()+*/ ]+", quotient):
                 continue
-            try:
-                ratio = float(eval(quotient, {"__builtins__": {}}, {}))
-            except Exception:
-                continue
-            if ratio <= 0:
+            ratio = evaluer_expression_arithmetique(quotient)
+            # Écarte aussi nan et l'infini (comparaisons fausses avec nan).
+            if ratio is None or not (0 < ratio < 1e12):
                 continue
             entree = rails_par_puce.setdefault(prefixe_courant, {}).get(m.group(1))
             libelle = entree[0] if entree else None
@@ -1656,7 +1772,7 @@ def capteurs_depuis_sensors(texte=None):
 # KareDiag - Zone 15 (fenêtre) : surveillance des capteurs et
 # vitesse du CPU en temps réel (tableau complet + export CSV)
 # ============================================================
-class KCapteursWindow(QDialog):
+class KCapteursWindow(DialogueAvecNettoyage):
     """Zone 15 : mesures en direct des fréquences CPU, de la charge,
     des capteurs de la carte mère (températures, ventilateurs, tensions,
     courants, puissances) et du GPU NVIDIA via nvidia-smi."""
@@ -1883,12 +1999,11 @@ class KCapteursWindow(QDialog):
             QMessageBox.critical(self, "Erreur",
                                  f"Erreur lors de l'export :\n{e}")
 
-    def closeEvent(self, event):
+    def nettoyer_a_la_fermeture(self):
         self.timer_capteurs.stop()
         self.btn_capteurs.setText("▶ Démarrer la surveillance")
         self.lbl_capteurs_etat.setText("Surveillance arrêtée.")
         self.lbl_capteurs_etat.setStyleSheet("color: #606b7d; font-style: italic;")
-        event.accept()
 
 
 # KareDiag - Audit global : score de santé, recommandations,
@@ -1969,12 +2084,23 @@ def audit_ram():
         return {"total_gb": "N/A", "available_gb": "N/A", "percent_used": "N/A"}
 
 
+def services_en_echec(sortie):
+    """Noms des unités en échec d'une sortie « systemctl list-units --failed »
+    et nombre d'unités de session Live ignorées (casper, live-boot... :
+    sans gravité). Le symbole « ● » devant les unités en échec n'est pas
+    un nom d'unité."""
+    noms = [nom_unite_systemd(l) for l in sortie.splitlines() if l.strip()]
+    propres = [n for n in noms if not unite_faux_positif_live(n)]
+    return propres, len(noms) - len(propres)
+
+
 def audit_failed_services():
     if not shutil.which("systemctl"):
         return {"count": 0, "services": [], "status": "systemd non disponible"}
     ok, out, _ = audit_run_cmd(["systemctl", "list-units", "--state=failed", "--no-legend", "--no-pager"])
-    services = [l.split()[0] for l in out.splitlines() if l.strip()] if ok else []
-    return {"count": len(services), "services": services, "status": "Analysé"}
+    services, ignores = services_en_echec(out) if ok else ([], 0)
+    return {"count": len(services), "services": services,
+            "ignored_live": ignores, "status": "Analysé"}
 
 
 def audit_firewall():
@@ -2117,24 +2243,186 @@ def audit_analyser(hw, sw):
     return {"score": score, "recommendations": recs}
 
 
+def ecrire_json_atomique(chemin, donnees):
+    """Écrit un fichier JSON sans jamais le laisser à moitié écrit.
+
+    On écrit d'abord dans un fichier temporaire du même dossier, puis on
+    le renomme d'un coup : une coupure de courant ou un plantage pendant
+    l'écriture laisse l'ancien fichier intact au lieu de le corrompre.
+    """
+    dossier = os.path.dirname(chemin) or "."
+    fd, tmp = tempfile.mkstemp(dir=dossier, prefix=".tmp_", suffix=".json")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            json.dump(donnees, f, indent=2, ensure_ascii=False)
+            f.flush()
+            os.fsync(f.fileno())
+        os.chmod(tmp, 0o644)
+        os.replace(tmp, chemin)
+    except BaseException:
+        try:
+            os.remove(tmp)
+        except OSError:
+            pass
+        raise
+
+
+def audit_lire_historique():
+    """Renvoie (liste, lisible).
+
+    Fichier absent : ([], True) — premier audit, rien d'anormal.
+    Fichier présent mais illisible ou de forme inattendue : ([], False).
+    La distinction est essentielle : un historique corrompu ne doit pas
+    être confondu avec un historique vide (voir audit_sauver_historique).
+    """
+    try:
+        with en_tant_qu_utilisateur_original():
+            with open(HISTORY_FILE, "r", encoding="utf-8") as f:
+                donnees = json.load(f)
+    except FileNotFoundError:
+        return [], True
+    except Exception:
+        return [], False
+    if not isinstance(donnees, list):
+        return [], False
+    return [e for e in donnees if isinstance(e, dict)], True
+
+
+def audit_charger_historique():
+    return audit_lire_historique()[0]
+
+
+# ============================================================
+# KareDiag - Erreurs inattendues
+# Avec PyQt5, une exception non rattrapée dans un bouton ou un minuteur
+# ferme brutalement tout le programme, au milieu d'un clonage éventuel.
+# Ce gestionnaire l'enregistre, informe l'utilisateur, et laisse
+# l'application ouverte.
+# ============================================================
+ERREURS_LOG = os.path.join(HISTORY_DIR, "erreurs.log")
+_erreur_en_cours = False
+
+
+def formater_erreur_non_geree(exc_type, exc, tb):
+    """Texte complet d'une erreur : date, version de KareDiag, traceback."""
+    corps = "".join(traceback.format_exception(exc_type, exc, tb))
+    return (f"=== {datetime.now().strftime('%Y-%m-%d %H:%M:%S')} — "
+            f"KareDiag {VERSION_APPLICATION} ===\n{corps}\n")
+
+
+def resume_erreur(texte, lignes=12):
+    """Fin du texte d'erreur (la plus utile), pour une boîte de dialogue."""
+    tout = [l for l in texte.strip().splitlines() if l.strip()]
+    if len(tout) <= lignes:
+        return "\n".join(tout)
+    return "...\n" + "\n".join(tout[-lignes:])
+
+
+def enregistrer_erreur(texte, chemin=None, taille_max=256 * 1024):
+    """Ajoute l'erreur à ~/.karediag/erreurs.log (renouvelé au-delà de 256 Ko).
+
+    Renvoie True si l'écriture a réussi. N'échoue jamais bruyamment : un
+    gestionnaire d'erreurs qui plante ne sert à rien.
+    """
+    chemin = chemin or ERREURS_LOG
+    try:
+        rendre_dossier_historique_a_utilisateur()
+        with en_tant_qu_utilisateur_original():
+            os.makedirs(os.path.dirname(chemin), exist_ok=True)
+            try:
+                if os.path.getsize(chemin) > taille_max:
+                    os.replace(chemin, chemin + ".1")
+            except OSError:
+                pass
+            with open(chemin, "a", encoding="utf-8") as f:
+                f.write(texte)
+        return True
+    except Exception:
+        return False
+
+
+def gerer_exception_non_geree(exc_type, exc, tb):
+    """sys.excepthook de KareDiag : enregistre, informe, ne ferme rien."""
+    global _erreur_en_cours
+    if issubclass(exc_type, KeyboardInterrupt):
+        sys.__excepthook__(exc_type, exc, tb)
+        return
+    texte = formater_erreur_non_geree(exc_type, exc, tb)
+    try:
+        sys.stderr.write(texte)
+    except Exception:
+        pass
+    enregistrer_erreur(texte)
+    if _erreur_en_cours:
+        return  # une boîte est déjà ouverte : pas de cascade de fenêtres
+    _erreur_en_cours = True
+    try:
+        if QApplication.instance() is not None:
+            QMessageBox.critical(
+                None, "Erreur inattendue",
+                "Une erreur inattendue s'est produite. KareDiag reste ouvert, "
+                "mais l'action en cours a pu échouer : vérifiez son résultat "
+                "avant de continuer.\n\n"
+                f"Détails enregistrés dans :\n{ERREURS_LOG}\n\n"
+                + resume_erreur(texte))
+    except Exception:
+        pass
+    finally:
+        _erreur_en_cours = False
+
+
+def audit_mettre_de_cote_historique():
+    """Renomme un historique illisible pour le conserver au lieu de l'écraser."""
+    horodatage = datetime.now().strftime("%Y%m%d_%H%M%S")
+    try:
+        with en_tant_qu_utilisateur_original():
+            os.replace(HISTORY_FILE, f"{HISTORY_FILE}.corrompu-{horodatage}")
+    except OSError:
+        pass
+
+
+def rendre_dossier_historique_a_utilisateur():
+    """Rend à l'utilisateur ~/.karediag s'il appartient à root.
+
+    Les versions précédentes créaient ce dossier en root : l'utilisateur
+    ne pouvait plus y écrire hors élévation. Le parcours se fait par
+    descripteurs de fichiers, sans jamais suivre un lien symbolique :
+    un lien piégé est changé lui-même, jamais sa cible.
+    """
+    cible = uid_proprietaire_original() if est_root() else None
+    if cible is None or cible[0] == 0:
+        return
+    uid, gid = cible
+    try:
+        for _, _, _, fd_dossier in os.fwalk(HISTORY_DIR, follow_symlinks=False):
+            if os.fstat(fd_dossier).st_uid == 0:
+                os.chown(fd_dossier, uid, gid)
+            for nom in os.listdir(fd_dossier):
+                try:
+                    if os.stat(nom, dir_fd=fd_dossier,
+                               follow_symlinks=False).st_uid == 0:
+                        os.chown(nom, uid, gid, dir_fd=fd_dossier,
+                                 follow_symlinks=False)
+                except OSError:
+                    pass
+    except OSError:
+        pass
+
+
 def audit_sauver_historique(score, nb_critiques, nb_avertissements, fichier=None):
-    os.makedirs(HISTORY_DIR, exist_ok=True)
-    hist = audit_charger_historique()
+    rendre_dossier_historique_a_utilisateur()
+    with en_tant_qu_utilisateur_original():
+        os.makedirs(HISTORY_DIR, exist_ok=True)
+    hist, lisible = audit_lire_historique()
+    if not lisible:
+        audit_mettre_de_cote_historique()
     hist.append({"date": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
                  "score": score, "critiques": nb_critiques,
                  "avertissements": nb_avertissements, "fichier": fichier})
     hist = hist[-50:]
-    with open(HISTORY_FILE, "w", encoding="utf-8") as f:
-        json.dump(hist, f, indent=2, ensure_ascii=False)
+    with en_tant_qu_utilisateur_original():
+        ecrire_json_atomique(HISTORY_FILE, hist)
     audit_nettoyer_rapports()
-
-
-def audit_charger_historique():
-    try:
-        with open(HISTORY_FILE, "r", encoding="utf-8") as f:
-            return json.load(f)
-    except Exception:
-        return []
 
 
 # ============================================================
@@ -2148,13 +2436,14 @@ def audit_sauver_rapport_complet(resultat):
 
     Alimente la comparaison avant/après de la Zone 10.
     Renvoie le chemin du fichier JSON créé."""
-    os.makedirs(AUDITS_DIR, exist_ok=True)
+    rendre_dossier_historique_a_utilisateur()
     chemin = os.path.join(
         AUDITS_DIR,
         f"audit_{datetime.now().strftime('%Y%m%d_%H%M%S')}.json"
     )
-    with open(chemin, "w", encoding="utf-8") as f:
-        json.dump(resultat, f, indent=2, ensure_ascii=False)
+    with en_tant_qu_utilisateur_original():
+        os.makedirs(AUDITS_DIR, exist_ok=True)
+        ecrire_json_atomique(chemin, resultat)
     return chemin
 
 
@@ -2163,18 +2452,35 @@ def audit_charger_rapport(chemin):
     if not chemin or not os.path.isfile(chemin):
         return None
     try:
-        with open(chemin, "r", encoding="utf-8") as f:
-            return json.load(f)
+        with en_tant_qu_utilisateur_original():
+            with open(chemin, "r", encoding="utf-8") as f:
+                return json.load(f)
     except Exception:
         return None
 
 
+def rapports_audit_a_supprimer(chemins, gardes, conserver=50):
+    """Rapports complets à supprimer (fonction pure, testable).
+
+    On ne supprime qu'un rapport qui n'est ni cité par l'historique ni
+    parmi les « conserver » plus récents (le nom contient la date). Ainsi
+    un historique perdu ou abîmé n'entraîne plus l'effacement de tous les
+    anciens rapports.
+    """
+    recents = set(sorted(chemins, key=os.path.basename)[-conserver:])
+    return [c for c in chemins if c not in gardes and c not in recents]
+
+
 def audit_nettoyer_rapports():
-    """Supprime les rapports complets orphelins (absents de l'historique)."""
+    """Supprime les rapports complets devenus inutiles (voir ci-dessus)."""
     try:
-        gardes = {e.get("fichier") for e in audit_charger_historique()}
-        for chemin in glob.glob(os.path.join(AUDITS_DIR, "audit_*.json")):
-            if chemin not in gardes:
+        hist, lisible = audit_lire_historique()
+        if not lisible:
+            return
+        gardes = {e.get("fichier") for e in hist}
+        with en_tant_qu_utilisateur_original():
+            chemins = glob.glob(os.path.join(AUDITS_DIR, "audit_*.json"))
+            for chemin in rapports_audit_a_supprimer(chemins, gardes):
                 os.remove(chemin)
     except Exception:
         pass
@@ -2197,7 +2503,7 @@ def lister_blocs():
     entrees = []
     try:
         res = subprocess.run(
-            ["lsblk", "-b", "-o", "NAME,TYPE,SIZE,ROTA,MODEL,SERIAL,MOUNTPOINT", "--json"],
+            ["lsblk", "-b", "-o", "NAME,TYPE,SIZE,ROTA,MODEL,SERIAL,MOUNTPOINT,FSTYPE", "--json"],
             capture_output=True, text=True, check=True
         )
         data = json.loads(res.stdout)
@@ -2247,27 +2553,409 @@ def disque_parent(chemin_bloc):
         return None
 
 
-def device_contient_systeme(chemin):
+def disques_de_sortie_lsblk(sortie):
+    """Disques physiques (ou boucles) d'une sortie « lsblk -snr -o NAME,TYPE ».
+
+    Avec -s, lsblk liste le périphérique puis TOUS ses ancêtres : partition,
+    volume chiffré (crypt), volume LVM (lvm), disque (disk). Le parent
+    direct ne suffit pas : un volume LVM ou LUKS a pour parent une
+    partition, pas le disque."""
+    disques = set()
+    for ligne in sortie.splitlines():
+        mots = ligne.split()
+        if len(mots) >= 2 and mots[1] in ("disk", "loop"):
+            disques.add("/dev/" + mots[0])
+    return disques
+
+
+def disques_sous_jacents(chemin_bloc):
+    """Ensemble des disques sur lesquels repose un périphérique (vide si
+    lsblk ne sait pas répondre, ou si le chemin n'est pas un périphérique)."""
     try:
         res = subprocess.run(
-            ["lsblk", "-rno", "MOUNTPOINT", chemin],
-            capture_output=True, text=True
-        )
-        return "/" in [l.strip() for l in res.stdout.splitlines() if l.strip()]
+            ["lsblk", "-snr", "-o", "NAME,TYPE", chemin_bloc],
+            capture_output=True, text=True, timeout=15)
     except Exception:
-        return False
+        return set()
+    if res.returncode != 0:
+        return set()
+    return disques_de_sortie_lsblk(res.stdout)
+
+
+def peripherique_de_sortie_findmnt(sortie):
+    """Périphérique d'une sortie « findmnt -n -o SOURCE » : retire le suffixe
+    « [/sous-volume] » de btrfs ; vide si la source n'est pas un /dev/."""
+    ligne = (sortie.strip().splitlines() or [""])[0].strip()
+    ligne = re.sub(r"\[.*\]$", "", ligne)
+    return ligne if ligne.startswith("/dev/") else ""
+
+
+def disques_du_chemin(chemin):
+    """Disques qui portent un chemin : un périphérique (partition, volume
+    LVM...), ou le système de fichiers qui contient un fichier ou un dossier
+    (une image .img fait partie du disque sur lequel elle est stockée)."""
+    try:
+        if stat.S_ISBLK(os.stat(chemin).st_mode):
+            return disques_sous_jacents(chemin)
+        res = subprocess.run(
+            ["findmnt", "-n", "-o", "SOURCE", "--target", os.path.realpath(chemin)],
+            capture_output=True, text=True, timeout=15)
+        if res.returncode != 0:
+            return set()
+        peripherique = peripherique_de_sortie_findmnt(res.stdout)
+        return disques_sous_jacents(peripherique) if peripherique else set()
+    except Exception:
+        return set()
+
+
+# Points de montage dont le disque ne doit jamais être effacé, formaté ni
+# servir de destination de clonage : le système actif, et en session Live
+# le support de démarrage (clé USB, DVD) et sa persistance.
+POINTS_MONTAGE_PROTEGES = {
+    "/", "/boot", "/boot/efi", "/home", "/usr", "/var", "/etc", "/opt",
+}
+PREFIXES_MONTAGE_LIVE = (
+    "/cdrom", "/run/live", "/lib/live/mount", "/run/initramfs/live",
+)
+
+
+def points_montage_proteges(sortie_lsblk):
+    """Extrait d'une sortie « lsblk -rno MOUNTPOINT(S) » les points protégés."""
+    trouves = []
+    for mot in sortie_lsblk.split():
+        # En mode brut, lsblk écrit les espaces sous la forme \x20.
+        point = re.sub(r"\\x([0-9a-fA-F]{2})",
+                       lambda m: chr(int(m.group(1), 16)), mot)
+        if not point.startswith("/"):
+            continue
+        point = os.path.normpath(point)
+        protege = point in POINTS_MONTAGE_PROTEGES or any(
+            point == pre or point.startswith(pre + "/")
+            for pre in PREFIXES_MONTAGE_LIVE
+        )
+        if protege and point not in trouves:
+            trouves.append(point)
+    return trouves
+
+
+def device_contient_systeme(chemin):
+    """Vrai si le disque porte le système actif ou le support de démarrage.
+
+    En cas de doute (lsblk inutilisable), renvoie vrai : mieux vaut refuser
+    une opération destructrice que de risquer d'effacer le mauvais disque.
+    """
+    # MOUNTPOINTS (util-linux >= 2.37) liste tous les montages d'une
+    # partition ; MOUNTPOINT est le repli pour les versions plus anciennes.
+    for colonne in ("MOUNTPOINTS", "MOUNTPOINT"):
+        try:
+            res = subprocess.run(
+                ["lsblk", "-rno", colonne, chemin],
+                capture_output=True, text=True
+            )
+        except Exception:
+            continue
+        if res.returncode == 0:
+            return bool(points_montage_proteges(res.stdout))
+    return True
+
+
+# ============================================================
+# KareDiag - Journal ddrescue (Zone 4) : reprise d'un clonage interrompu
+# ddrescue sait reprendre là où il s'est arrêté, à condition de retrouver
+# le MÊME journal (« mapfile »). Le nom du journal est donc déterminé par
+# la source et la destination, et non plus par l'heure de lancement.
+# ============================================================
+# Délai laissé à ddrescue pour vider son cache disque et enregistrer son
+# journal après SIGTERM, avant l'arrêt forcé. Sur un disque USB lent, cette
+# étape dure couramment 20 s : un délai trop court fait perdre la progression
+# depuis le dernier enregistrement du journal.
+DELAI_ARRET_DDRESCUE_MS = 60000
+
+COULEUR_AVERTISSEMENT_JOURNAL = "#f5a623"  # orange : attire l'œil sans effrayer
+
+
+def html_ligne_avertissement(message):
+    """Ligne de journal en orange et en gras (l'échappement HTML protège
+    contre un message contenant « < » ou « & »)."""
+    texte = (message.replace("&", "&amp;").replace("<", "&lt;")
+             .replace(">", "&gt;"))
+    return (f'<span style="color:{COULEUR_AVERTISSEMENT_JOURNAL}; '
+            f'font-weight:bold;">{texte}</span>')
+
+
+def nettoyer_sortie_terminal(texte):
+    """Retire les séquences d'écran des outils en mode texte (ddrescue,
+    PhotoRec) : déplacement du curseur, couleurs, effacement. Dans un
+    simple journal, elles s'affichent comme « [A[A » ou « [39;49m »."""
+    texte = re.sub(r"\x1b\[[0-?]*[ -/]*[@-~]", "", texte)
+    texte = re.sub(r"\x1b[()][A-Za-z0-9]|\x1b[=>78]", "", texte)
+    return re.sub(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]", "", texte)
+
+
+DOSSIER_CLONAGES = os.path.join(HISTORY_DIR, "clonages")
+
+
+def identite_depuis_lsblk(chemin, sortie):
+    """Identité d'un périphérique d'après « lsblk -dnr -o SERIAL,WWN,SIZE,MODEL ».
+
+    Avec un numéro de série ou un WWN, l'identité ne dépend PAS du nom
+    (/dev/sda ou /dev/sdb change d'un branchement à l'autre) : un clonage
+    interrompu est retrouvé quel que soit le nom reçu au rebranchement. Sans
+    numéro de série (clés bon marché), le nom entre dans l'identité : deux
+    clés identiques ne doivent pas être confondues.
+
+    En mode « brut », un champ vide est une chaîne vide entre deux espaces :
+    on découpe donc sur l'espace simple, sans retirer les espaces du début."""
+    lignes = sortie.strip("\n").splitlines()
+    ligne = lignes[0] if lignes else ""
+    champs = ligne.split(" ")
+    if len(champs) >= 4 and (champs[0] or champs[1]):
+        return "bloc:" + ligne
+    return f"bloc-sans-serie:{chemin}:{ligne}"
+
+
+def identite_peripherique(chemin):
+    try:
+        res = subprocess.run(
+            ["lsblk", "-dnr", "-o", "SERIAL,WWN,SIZE,MODEL", chemin],
+            capture_output=True, text=True, timeout=15)
+        return identite_depuis_lsblk(chemin, res.stdout)
+    except Exception:
+        return "inconnue"
+
+
+def identite_source_clonage(src):
+    """Texte qui identifie la source : un autre disque, ou une image modifiée,
+    ne doit jamais reprendre le journal d'un clonage précédent."""
+    try:
+        if os.path.isfile(src):
+            st = os.stat(src)
+            return f"fichier:{st.st_size}:{st.st_mtime_ns}"
+    except OSError:
+        return "inconnue"
+    return identite_peripherique(src)
+
+
+def identite_destination_clonage(dst):
+    """Identité de la destination : un disque (par son numéro de série) ou le
+    chemin d'une image (dont la taille change pendant l'écriture)."""
+    try:
+        if stat.S_ISBLK(os.stat(dst).st_mode):
+            return identite_peripherique(dst)
+    except OSError:
+        pass
+    return "fichier:" + os.path.abspath(dst)
+
+
+def cle_clonage(identite_src, identite_dst, taille_src):
+    """Clé courte et stable d'un clonage (identités de source et de
+    destination, taille de la source)."""
+    brut = "\0".join([str(identite_src), str(identite_dst), str(taille_src)])
+    return hashlib.sha256(brut.encode("utf-8", "replace")).hexdigest()[:16]
+
+
+# Empreinte du début de la source : si elle a changé entre l'interruption et
+# la reprise (disque reformaté, modifié), reprendre mélangerait deux contenus.
+TAILLE_EMPREINTE_SOURCE = 1024 * 1024
+
+
+def empreinte_debut_source(src):
+    """SHA-256 du premier Mo de la source (None si illisible)."""
+    try:
+        with open(src, "rb") as f:
+            return hashlib.sha256(f.read(TAILLE_EMPREINTE_SOURCE)).hexdigest()
+    except OSError:
+        return None
+
+
+def source_modifiee(enregistree, actuelle):
+    """Vrai seulement si les deux empreintes existent et diffèrent."""
+    return bool(enregistree and actuelle and enregistree != actuelle)
+
+
+def chemin_empreinte(journal):
+    return journal + ".empreinte"
+
+
+def lire_empreinte_clonage(journal):
+    try:
+        with en_tant_qu_utilisateur_original():
+            with open(chemin_empreinte(journal), "r", encoding="ascii") as f:
+                texte = f.read().strip()
+        return texte if re.fullmatch(r"[0-9a-f]{64}", texte) else None
+    except (OSError, UnicodeDecodeError):
+        return None
+
+
+def ecrire_empreinte_clonage(journal, empreinte):
+    """Enregistre l'empreinte à côté du journal ; renvoie une erreur ou None."""
+    if not empreinte:
+        return None
+    try:
+        with en_tant_qu_utilisateur_original():
+            with open(chemin_empreinte(journal), "w", encoding="ascii") as f:
+                f.write(empreinte + "\n")
+    except OSError as e:
+        return str(e)
+    return None
+
+
+def analyser_journal_ddrescue(texte):
+    """Résume un journal ddrescue : {"recupere": octets, "total": octets}.
+
+    Format : commentaires « # », puis une ligne d'état courant, puis des
+    lignes « position taille statut » (statut « + » = récupéré). Renvoie
+    None si le journal est vide ou illisible.
+    """
+    lignes = [l.strip() for l in texte.splitlines()
+              if l.strip() and not l.lstrip().startswith("#")]
+    recupere = total = 0
+    for ligne in lignes[1:]:  # la 1re ligne est l'état courant
+        champs = ligne.split()
+        if len(champs) < 3 or len(champs[2]) != 1 or champs[2] not in "?*/-+":
+            continue
+        try:
+            taille = int(champs[1], 0)
+        except ValueError:
+            continue
+        total += taille
+        if champs[2] == "+":
+            recupere += taille
+    if total <= 0:
+        return None
+    return {"recupere": recupere, "total": total}
+
+
+def decision_reprise(etat, image_existe, destination_fichier):
+    """Que faire d'un journal trouvé ? (fonction pure)
+
+    "neuf"             : pas de journal exploitable, clonage normal
+    "reprise_possible" : clonage interrompu, on peut le reprendre
+    "termine"          : le clonage précédent était complet : on repart à neuf
+    "journal_orphelin" : le journal existe mais l'image a disparu : inutilisable
+                         (ddrescue croirait les données déjà copiées)
+    """
+    if etat is None:
+        return "neuf"
+    if destination_fichier and not image_existe:
+        return "journal_orphelin"
+    if etat["recupere"] >= etat["total"]:
+        return "termine"
+    return "reprise_possible"
+
+
+def preparer_journal_clonage(src, dst, taille_src):
+    """Prépare ~/.karediag/clonages et renvoie (chemin_journal, erreur).
+
+    Tout se fait sous l'identité de l'utilisateur ; un dossier ou un journal
+    qui serait un lien symbolique est refusé (ddrescue, lui, écrit en root).
+    """
+    journal = os.path.join(
+        DOSSIER_CLONAGES,
+        "ddrescue_" + cle_clonage(identite_source_clonage(src),
+                                  identite_destination_clonage(dst),
+                                  taille_src) + ".log")
+    try:
+        rendre_dossier_historique_a_utilisateur()
+        with en_tant_qu_utilisateur_original():
+            os.makedirs(DOSSIER_CLONAGES, exist_ok=True)
+            if os.path.islink(DOSSIER_CLONAGES) or not os.path.isdir(DOSSIER_CLONAGES):
+                return None, f"{DOSSIER_CLONAGES} n'est pas un dossier ordinaire."
+            if os.path.islink(journal):
+                os.remove(journal)  # supprime le lien lui-même, jamais sa cible
+    except OSError as e:
+        return None, str(e)
+    return journal, None
+
+
+def lire_etat_journal_clonage(journal):
+    """Analyse un journal existant (None s'il est absent ou illisible)."""
+    try:
+        with en_tant_qu_utilisateur_original():
+            with open(journal, "r", encoding="utf-8", errors="replace") as f:
+                return analyser_journal_ddrescue(f.read())
+    except OSError:
+        return None
+
+
+def supprimer_journal_clonage(journal):
+    """Supprime un journal ; renvoie un message d'erreur ou None."""
+    for fichier in (journal, chemin_empreinte(journal)):
+        try:
+            with en_tant_qu_utilisateur_original():
+                os.remove(fichier)
+        except FileNotFoundError:
+            pass
+        except OSError as e:
+            return str(e)
+    return None
+
+
+# Effacement des signatures d'un disque : d'abord celles des partitions
+# (tant que leurs fichiers /dev/xxxN existent encore), puis celles du disque
+# lui-même (table de partitions). Le code de retour est 0 seulement si
+# TOUS les effacements ont réussi ; partprobe (relecture de la table) ne
+# masque plus un échec de wipefs. Le disque est passé en argument ($1) :
+# aucune citation de chemin à construire.
+SCRIPT_EFFACER_SIGNATURES = r'''
+D="$1"
+rc=0
+for p in "$D"?*; do
+    [ -b "$p" ] || continue
+    wipefs -a "$p" || rc=1
+done
+wipefs -a "$D" || rc=1
+partprobe "$D" 2>/dev/null || true
+exit $rc
+'''
+
+
+def script_formatage(type_partition, commande_mkfs):
+    """Script bash de formatage complet. Le disque est passé en argument ($1) :
+    aucune citation de chemin à construire. type_partition et commande_mkfs
+    viennent de la table des formats (constantes), jamais de la saisie."""
+    return f"""set -e
+DISQUE="$1"
+for p in "$DISQUE"?*; do
+    [ -b "$p" ] || continue
+    wipefs -a "$p" || true
+done
+wipefs -a "$DISQUE"
+partprobe "$DISQUE"
+udevadm settle
+parted -s "$DISQUE" mklabel gpt
+parted -s "$DISQUE" mkpart "KareDiag" {type_partition} 1MiB 100%
+udevadm settle
+partprobe "$DISQUE"
+part=""
+essai=0
+while [ $essai -lt 20 ]; do
+    part=$(lsblk -rno NAME "$DISQUE" | sed -n '2p' || true)
+    if [ -n "$part" ]; then
+        break
+    fi
+    sleep 0.5
+    essai=$((essai + 1))
+done
+[ -n "$part" ] || exit 3
+{commande_mkfs}
+sync
+udevadm settle
+"""
 
 
 def demonter_chemin(chemin_part, log_fn=None):
     erreurs = []
     r = None
-    for _ in range(3):
+    for essai in range(3):
         r = subprocess.run(
             prefixe_privilege() + ["umount", chemin_part],
             capture_output=True, text=True
         )
         if r.returncode == 0:
             break
+        if essai < 2:
+            time.sleep(1)  # laisse finir une écriture ou une indexation en cours
     if r is None or r.returncode != 0:
         erreurs.append(f"umount {chemin_part} : " + (r.stderr.strip() if r else "échec"))
     elif log_fn:
@@ -2328,13 +3016,19 @@ FAMILLES_FORMATS = [
 ]
 
 # Dossiers système exclus de la recherche (insensible à la casse).
+# Ils ne sont écartés qu'À LA RACINE du disque exploré : un dossier
+# personnel « dev », « lib » ou « run » situé plus bas doit rester visible.
 DOSSIERS_SYSTEME_EXCLUS = {
     "windows", "program files", "program files (x86)", "programdata",
-    "$recycle.bin", "system volume information", "appdata",
+    "$recycle.bin", "system volume information",
     "proc", "sys", "dev", "run", "var", "usr", "bin", "sbin",
     "lib", "lib32", "lib64", "libx32", "boot", "etc", "opt",
     "snap", "flatpak", "tmp", ".snapshots",
 }
+
+# Données d'applications Windows : écartées à tout niveau
+# (C:\Users\<nom>\AppData ne se trouve pas à la racine).
+DOSSIERS_SYSTEME_PARTOUT = {"appdata"}
 
 # Corbeilles (.trash* : .Trash, .Trash-1000, .Trashes... et tout dossier
 # « trash »), exclues par défaut : elles contiennent des fichiers que
@@ -2345,6 +3039,36 @@ CORBEILLES_EXCLUES = {
 }
 
 POINT_MONTAGE_SAUVETAGE = "/mnt/karediag_sauvetage"
+
+
+def options_montage_lecture_seule(fstype):
+    """Options de « mount » pour une lecture VRAIMENT sans écriture.
+
+    « -o ro » seul ne suffit pas : ext3/ext4 rejoue son journal au montage
+    et XFS rejoue son log, ce qui ÉCRIT sur un disque peut-être mourant.
+    « noload » (ext) et « norecovery » (xfs) l'en empêchent.
+    """
+    fstype = (fstype or "").strip().lower()
+    if fstype in ("ext3", "ext4"):
+        return "ro,noload"
+    if fstype == "xfs":
+        return "ro,norecovery"
+    return "ro"
+
+
+def fstype_de(chemin_bloc):
+    """Type de système de fichiers d'un périphérique (ou None)."""
+    try:
+        res = subprocess.run(
+            ["lsblk", "-rno", "FSTYPE", chemin_bloc],
+            capture_output=True, text=True, timeout=15
+        )
+        for ligne in res.stdout.splitlines():
+            if ligne.strip():
+                return ligne.strip()
+    except Exception:
+        pass
+    return None
 
 
 def normaliser_extensions(texte):
@@ -2370,15 +3094,26 @@ def extensions_familles_actives(cases, perso=""):
 
 
 def est_dossier_systeme(chemin, racine):
-    """True si un composant du chemin (relatif à racine) est un dossier système."""
+    """True si le chemin est dans un dossier système (même règle que find)."""
     try:
         relatif = os.path.relpath(chemin, racine)
     except ValueError:
         return False
-    for composant in relatif.split(os.sep):
-        if composant.lower() in DOSSIERS_SYSTEME_EXCLUS:
-            return True
-    return False
+    composants = [c.lower() for c in relatif.split(os.sep)]
+    if composants and composants[0] in DOSSIERS_SYSTEME_EXCLUS:
+        return True
+    return any(c in DOSSIERS_SYSTEME_PARTOUT for c in composants)
+
+
+def dossiers_systeme_ignores(racine):
+    """Dossiers de la racine que la recherche va ignorer (pour en informer)."""
+    try:
+        noms = os.listdir(racine)
+    except OSError:
+        return []
+    return sorted(n for n in noms
+                  if n.lower() in DOSSIERS_SYSTEME_EXCLUS
+                  and os.path.isdir(os.path.join(racine, n)))
 
 
 def nom_destination_unique(chemin):
@@ -2415,10 +3150,23 @@ def construire_args_recherche(racine, extensions, exclure_systeme=True,
     """
     if not racine or not extensions:
         return None
+    # Sans barre finale, pour que « racine + / + nom » corresponde aux
+    # chemins affichés par find (pour « / », le préfixe est vide).
+    racine = racine.rstrip("/") or "/"
     args = ["find", racine]
     if exclure_systeme:
+        # Dossiers système : seulement directement sous la racine.
+        # -ipath interprète * ? [ \ comme des jokers : on les neutralise.
+        prefixe = re.sub(r"([\\*?\[])", r"\\\1", racine.rstrip("/"))
         args += ["(", "-type", "d", "("]
         for i, nom in enumerate(sorted(DOSSIERS_SYSTEME_EXCLUS)):
+            if i:
+                args += ["-o"]
+            args += ["-ipath", prefixe + "/" + nom]
+        args += [")", "-prune", ")", "-o"]
+        # Données d'applications : à tout niveau.
+        args += ["(", "-type", "d", "("]
+        for i, nom in enumerate(sorted(DOSSIERS_SYSTEME_PARTOUT)):
             if i:
                 args += ["-o"]
             args += ["-iname", nom]
@@ -2475,6 +3223,14 @@ def planifier_copies(resultats, racine, destination, garder_arbo):
     return copies, introuvables
 
 
+# Contenus d'un disque entier qui ne sont PAS un système de fichiers
+# montable : volumes chiffrés, grappes RAID/LVM, swap, ZFS...
+FSTYPES_NON_MONTABLES = {
+    "crypto_luks", "lvm2_member", "lvm1_member", "linux_raid_member",
+    "isw_raid_member", "ddf_raid_member", "swap", "zfs_member", "bcache",
+}
+
+
 def cibles_montables(blocs):
     """Filtre pour la Zone 17 : les cibles montables uniquement.
 
@@ -2482,14 +3238,16 @@ def cibles_montables(blocs):
     entiers portant DIRECTEMENT un système de fichiers (clés USB sans
     table de partitions). Un disque à table de partitions classique
     (ex. /dev/sda) n'est PAS montable → exclu pour éviter l'erreur
-    « superbloc erroné ».
+    « superbloc erroné ». Un disque entier chiffré ou membre d'une grappe
+    (LUKS, LVM, RAID...) est aussi exclu : le monter échouerait.
     """
     cibles = []
     for b in blocs:
         if b.get("type") == "part":
             cibles.append(b)
         elif b.get("type") == "disk" and b.get("fstype"):
-            cibles.append(b)
+            if b["fstype"].lower() not in FSTYPES_NON_MONTABLES:
+                cibles.append(b)
     return cibles
 
 
@@ -2547,6 +3305,9 @@ def html_guide_recuperation():
 <li><b>Zone 17 — Sauvetage de documents</b> : sur le disque monté en lecture seule (ou sur l'image), copie filtrée par formats vers un disque annexe sain, avec rapport.</li>
 <li><b>Restituer</b> : vérifiez les fichiers importants, remettez-les au propriétaire AVEC le rapport (fichiers sauvés / fichiers perdus).</li>
 </ol>
+
+<p style='color:#e5c07b; font-size:13px; font-weight:bold;'>📏 Cloner vers un disque plus petit ?</p>
+<p>La Zone 4 copie <b>secteur par secteur</b> : la destination doit être <b>au moins aussi grande que la source</b>, même si celle-ci est presque vide. Pour ne copier que les données utilisées vers un disque plus petit (par exemple 400 Go de données d'un disque de 1 To vers un disque de 750 Go), utilisez <b>Clonezilla</b>, conçu pour ce « clonage intelligent ». Sur un disque défaillant, faites d'abord l'image complète avec la Zone 4, puis travaillez sur la copie.</p>
 
 <p style='color:#e5c07b; font-size:13px; font-weight:bold;'>🏥 Quand appeler un professionnel ?</p>
 <ul>
@@ -3151,6 +3912,8 @@ class KAuditCompareWindow(QDialog):
                 scores.append(int(e.get("score", 0) or 0))
             except Exception:
                 pass
+        if not scores:
+            scores = [0]
         lignes = [
             "Evolution : " + " ".join(morceaux),
             f"Période   : {dates[0]} → {dates[-1]}",
@@ -3335,7 +4098,7 @@ class KAuditCompareWindow(QDialog):
             QMessageBox.critical(self, "Erreur", f"Erreur lors de l'export de la comparaison :\n{e}")
 
 
-class KOutilsDisquesWindow(QDialog):
+class KOutilsDisquesWindow(DialogueAvecNettoyage):
     """Zone 5 avancée : fsck, test de surface, TRIM et attributs NVMe.
 
     Vérification = lecture seule. Réparation = partition démontée +
@@ -3903,6 +4666,11 @@ class KOutilsDisquesWindow(QDialog):
             self.log("Interruption demandée par l'utilisateur...")
             self.process.kill()
 
+    def nettoyer_a_la_fermeture(self):
+        if self.process is not None:
+            self.fin_callback = None
+            arreter_outil_fermeture(self.process, "L'outil en cours", log_fn=self.log)
+
 
 def arreter_outil_fermeture(processus, nom, log_fn=None):
     """Arrête un outil lancé (QProcess) à la fermeture de sa fenêtre.
@@ -3912,7 +4680,7 @@ def arreter_outil_fermeture(processus, nom, log_fn=None):
     outil lancé en root (photorec, ddrescue) peut survivre à la fenêtre
     et continuer en tâche de fond, orphelin.
     """
-    if processus is None:
+    if processus is None or processus.state() == QProcess.NotRunning:
         return
     processus.terminate()
     if not processus.waitForFinished(3000):
@@ -3922,7 +4690,7 @@ def arreter_outil_fermeture(processus, nom, log_fn=None):
         processus.waitForFinished(1000)
 
 
-class KRecuperationWindow(QDialog):
+class KRecuperationWindow(DialogueAvecNettoyage):
     """Zone 3 : récupération de données (PhotoRec non-interactif, TestDisk)."""
 
     def __init__(self, parent=None, disque_courant=None):
@@ -4091,9 +4859,9 @@ class KRecuperationWindow(QDialog):
             lignes = res.stdout.strip().splitlines()
             if len(lignes) >= 2:
                 device_dest = lignes[1].split()[0]
-                disque_dest = disque_parent(device_dest) or device_dest
-                disque_cible = disque_parent(cible) or cible
-                if disque_dest == disque_cible:
+                disques_dest = disques_sous_jacents(device_dest) or {device_dest}
+                disques_cible = disques_sous_jacents(cible) or {cible}
+                if disques_dest & disques_cible:
                     QMessageBox.critical(
                         self, "Opération interdite",
                         "La destination se trouve sur le même disque que la cible.\n"
@@ -4135,6 +4903,7 @@ class KRecuperationWindow(QDialog):
         self.process.readyReadStandardOutput.connect(self.lire_sortie)
         self.process.finished.connect(lambda code, statut: self.operation_terminee("PhotoRec", code, statut))
         self.process.errorOccurred.connect(self.erreur_processus)
+        self.arret_demande = False
         self.process.start(args[0], args[1:])
         self.btn_photorec.setEnabled(False)
         self.btn_arreter.setEnabled(True)
@@ -4201,7 +4970,8 @@ class KRecuperationWindow(QDialog):
     def lire_sortie(self):
         if self.process is None:
             return
-        donnees = bytes(self.process.readAllStandardOutput()).decode("utf-8", "replace")
+        donnees = nettoyer_sortie_terminal(
+            bytes(self.process.readAllStandardOutput()).decode("utf-8", "replace"))
         for ligne in donnees.replace("\r", "\n").splitlines():
             ligne = ligne.strip()
             if ligne:
@@ -4229,10 +4999,26 @@ class KRecuperationWindow(QDialog):
             self.logg(f"{nom} : terminé avec le code retour {code}.")
 
     def erreur_processus(self, erreur):
+        if erreur == QProcess.Crashed and getattr(self, "arret_demande", False):
+            return  # fin normale d'un arrêt voulu : rien à signaler
         self.logg(f"Erreur de processus : {erreur}")
+        if erreur == QProcess.FailedToStart:
+            # Le processus n'a jamais démarré : « finished » ne sera pas émis,
+            # il faut donc rendre la main nous-mêmes.
+            self.process = None
+            self.btn_photorec.setEnabled(True)
+            self.btn_arreter.setEnabled(False)
+            self.logg("PhotoRec n'a pas pu démarrer (outil absent, ou "
+                      "autorisation refusée).")
+            QMessageBox.warning(
+                self, "Démarrage impossible",
+                "PhotoRec n'a pas pu démarrer.\n"
+                "Vérifiez que le paquet testdisk est installé et que "
+                "l'authentification administrateur n'a pas été refusée.")
 
     def arreter(self):
         if self.process is not None:
+            self.arret_demande = True
             self.logg("Arrêt demandé...")
             self.process.terminate()
             QTimer.singleShot(3000, self.forcer_arret)
@@ -4242,14 +5028,13 @@ class KRecuperationWindow(QDialog):
             self.logg("PhotoRec ne répond pas : arrêt forcé.")
             self.process.kill()
 
-    def closeEvent(self, event):
+    def nettoyer_a_la_fermeture(self):
         if self.process is not None:
             self.logg("Fermeture de la fenêtre : arrêt de PhotoRec...")
             arreter_outil_fermeture(self.process, "PhotoRec", log_fn=self.logg)
-        event.accept()
 
 
-class KClonageWindow(QDialog):
+class KClonageWindow(DialogueAvecNettoyage):
     """Zone 4 : clonage de disques et de partitions via ddrescue."""
 
     MODES = {
@@ -4414,6 +5199,10 @@ class KClonageWindow(QDialog):
     def logg(self, message):
         self.log_text.append(message)
 
+    def logg_avertissement(self, message):
+        """Ligne d'avertissement en orange, bien visible dans le flot vert."""
+        self.log_text.append(html_ligne_avertissement(message))
+
     def verifier_outils(self):
         if shutil.which("ddrescue"):
             return True
@@ -4522,15 +5311,15 @@ class KClonageWindow(QDialog):
                 QMessageBox.critical(self, "Destination invalide", f"Le dossier {dossier} n'existe pas.")
                 return
 
-        parent_src = disque_parent(src)
-        parent_dst = disque_parent(dst)
-        if (src == dst
-                or parent_src == dst
-                or parent_dst == src
-                or (parent_src and parent_dst and parent_src == parent_dst)):
+        # Un fichier image compte pour le disque qui le porte : cloner un
+        # disque vers une image stockée sur lui-même (ou une image vers le
+        # disque qui la contient) détruirait la source.
+        dossier_dst = dst if type_dst != "fichier" else (os.path.dirname(dst) or ".")
+        if src == dst or (disques_du_chemin(src) & disques_du_chemin(dossier_dst)):
             QMessageBox.critical(
                 self, "Collision interdite",
-                "Source et destination sont sur le même disque.\n"
+                "Source et destination sont sur le même disque\n"
+                "(une image .img appartient au disque qui la contient).\n"
                 "Le clonage écraserait la source — opération refusée."
             )
             return
@@ -4566,15 +5355,8 @@ class KClonageWindow(QDialog):
             if device_contient_systeme(dst):
                 QMessageBox.critical(
                     self, "Opération interdite",
-                    f"{dst} contient le système d'exploitation actif.\nClonage refusé."
-                )
-                return
-            erreurs = demonter_destination(dst, log_fn=self.logg)
-            if erreurs:
-                QMessageBox.critical(
-                    self, "Opération interdite",
-                    "Impossible de démonter la destination :\n" + "\n".join(erreurs)
-                    + "\n\nClonage annulé."
+                    f"{dst} contient le système actif ou le support de démarrage "
+                    "(clé Live).\nClonage refusé."
                 )
                 return
         else:
@@ -4582,7 +5364,10 @@ class KClonageWindow(QDialog):
             if taille_src is not None:
                 try:
                     libre = shutil.disk_usage(dossier).free
-                    if libre < taille_src:
+                    # Une image déjà présente (reprise possible) occupe déjà
+                    # une partie de la place nécessaire.
+                    deja = os.path.getsize(dst) if os.path.isfile(dst) else 0
+                    if libre + deja < taille_src:
                         QMessageBox.critical(
                             self, "Espace insuffisant",
                             f"L'espace libre de {dossier} ({libre / 1024**3:.2f} Go) est "
@@ -4603,7 +5388,60 @@ class KClonageWindow(QDialog):
         if confirmation != QMessageBox.Yes:
             return
 
-        if type_dst == "fichier" and os.path.exists(dst):
+        journal, erreur_journal = preparer_journal_clonage(src, dst, taille_src)
+        if erreur_journal:
+            QMessageBox.critical(
+                self, "Journal impossible",
+                "Impossible de préparer le journal de clonage :\n" + erreur_journal)
+            return
+        etat = lire_etat_journal_clonage(journal)
+        decision = decision_reprise(
+            etat, type_dst == "fichier" and os.path.exists(dst), type_dst == "fichier")
+        empreinte_actuelle = empreinte_debut_source(src)
+        reprise = False
+        if decision == "reprise_possible":
+            changee = source_modifiee(lire_empreinte_clonage(journal), empreinte_actuelle)
+            boite = QMessageBox(self)
+            boite.setIcon(QMessageBox.Warning if changee else QMessageBox.Question)
+            boite.setWindowTitle("Clonage interrompu retrouvé")
+            texte = (
+                f"Un clonage précédent de {src} vers {dst} a été interrompu :\n"
+                f"{taille_humaine(etat['recupere'])} récupérés sur "
+                f"{taille_humaine(etat['total'])}.\n\n")
+            if changee:
+                texte += (
+                    "⚠ Le début du disque source a CHANGÉ depuis l'interruption "
+                    "(reformatage ou modification).\nReprendre mélangerait deux "
+                    "contenus différents : repartir de zéro est recommandé.\n\n")
+            boite.setText(texte + "Reprendre là où il s'était arrêté ?")
+            bouton_reprise = boite.addButton("Reprendre", QMessageBox.AcceptRole)
+            bouton_zero = boite.addButton("Repartir de zéro", QMessageBox.DestructiveRole)
+            boite.addButton(QMessageBox.Cancel)
+            boite.setDefaultButton(bouton_zero if changee else bouton_reprise)
+            boite.exec_()
+            choisi = boite.clickedButton()
+            if choisi is bouton_reprise:
+                reprise = True
+            elif choisi is bouton_zero:
+                decision = "termine"  # même traitement : on efface le journal
+            else:
+                return
+        if decision in ("termine", "journal_orphelin"):
+            erreur = supprimer_journal_clonage(journal)
+            if erreur:
+                QMessageBox.critical(
+                    self, "Journal impossible",
+                    f"Impossible de supprimer l'ancien journal :\n{erreur}")
+                return
+            self.logg("Ancien journal de clonage supprimé : nouveau clonage complet.")
+        elif reprise:
+            self.logg("Reprise du clonage interrompu (journal conservé).")
+        if not reprise or lire_empreinte_clonage(journal) is None:
+            # Nouveau clonage (ou ancien journal sans empreinte) : on retient
+            # l'empreinte du début de la source pour une éventuelle reprise.
+            ecrire_empreinte_clonage(journal, empreinte_actuelle)
+
+        if type_dst == "fichier" and os.path.exists(dst) and not reprise:
             reponse_image = QMessageBox.question(
                 self, "Image existante",
                 f"Le fichier {dst} existe déjà.\n"
@@ -4623,9 +5461,18 @@ class KClonageWindow(QDialog):
                 )
                 return
 
-        journal = os.path.expanduser(
-            f"~/karediag_ddrescue_{datetime.now().strftime('%Y%m%d_%H%M%S')}.log"
-        )
+        if type_dst != "fichier":
+            # Démontage seulement maintenant : après la confirmation et les
+            # questions de reprise, pour qu'un « Annuler » ne laisse rien
+            # de modifié sur la destination.
+            erreurs = demonter_destination(dst, log_fn=self.logg)
+            if erreurs:
+                QMessageBox.critical(
+                    self, "Opération interdite",
+                    "Impossible de démonter la destination :\n" + "\n".join(erreurs)
+                    + "\n\nClonage annulé."
+                )
+                return
         args = prefixe_privilege() + ["ddrescue"]
         if type_dst != "fichier":
             args.append("-f")
@@ -4639,6 +5486,7 @@ class KClonageWindow(QDialog):
         chemin_image = dst if type_dst == "fichier" else None
         self.process.finished.connect(lambda code, statut: self.clonage_termine(code, statut, journal, chemin_image))
         self.process.errorOccurred.connect(self.erreur_processus)
+        self.arret_demande = False
         self.process.start(args[0], args[1:])
         self.btn_lancer.setEnabled(False)
         self.btn_arreter.setEnabled(True)
@@ -4684,20 +5532,46 @@ class KClonageWindow(QDialog):
     def lire_sortie(self):
         if self.process is None:
             return
-        donnees = bytes(self.process.readAllStandardOutput()).decode("utf-8", "replace")
+        donnees = nettoyer_sortie_terminal(
+            bytes(self.process.readAllStandardOutput()).decode("utf-8", "replace"))
         for ligne in donnees.replace("\r", "\n").splitlines():
             ligne = ligne.strip()
             if ligne:
                 self.logg(ligne)
 
     def erreur_processus(self, erreur):
+        if erreur == QProcess.Crashed and getattr(self, "arret_demande", False):
+            return  # fin normale d'un arrêt voulu : rien à signaler
         self.logg(f"Erreur de processus : {erreur}")
+        if erreur == QProcess.FailedToStart:
+            # « finished » ne sera pas émis : on rend la main nous-mêmes.
+            self.process = None
+            self.btn_lancer.setEnabled(True)
+            self.btn_arreter.setEnabled(False)
+            self.combo_mode.setEnabled(True)
+            self.logg("ddrescue n'a pas pu démarrer (outil absent, ou "
+                      "autorisation refusée).")
+            QMessageBox.warning(
+                self, "Démarrage impossible",
+                "ddrescue n'a pas pu démarrer.\n"
+                "Vérifiez que le paquet gddrescue est installé et que "
+                "l'authentification administrateur n'a pas été refusée.")
+
+    def erreur_empreinte(self, erreur):
+        self.logg(f"Erreur du calcul d'empreinte : {erreur}")
+        if erreur == QProcess.FailedToStart:
+            self.process_empreinte = None
+            self.btn_verif_empreinte.setEnabled(True)
+            self.logg("sha256sum n'a pas pu démarrer.")
 
     def arreter(self):
         if self.process is not None:
-            self.logg("Arrêt demandé (le journal ddrescue permet la reprise)...")
+            self.arret_demande = True
+            self.logg_avertissement(
+                "Arrêt demandé : ddrescue termine d'écrire son journal "
+                f"(jusqu'à {DELAI_ARRET_DDRESCUE_MS // 1000} s), patientez...")
             self.process.terminate()
-            QTimer.singleShot(3000, self.forcer_arret)
+            QTimer.singleShot(DELAI_ARRET_DDRESCUE_MS, self.forcer_arret)
 
     def forcer_arret(self):
         if self.process is not None and self.process.state() != QProcess.NotRunning:
@@ -4737,7 +5611,7 @@ class KClonageWindow(QDialog):
         self.process_empreinte = QProcess(self)
         self.process_empreinte.setProcessChannelMode(QProcess.MergedChannels)
         self.process_empreinte.finished.connect(self.empreinte_terminee)
-        self.process_empreinte.errorOccurred.connect(self.erreur_processus)
+        self.process_empreinte.errorOccurred.connect(self.erreur_empreinte)
         self.process_empreinte.start(args[0], args[1:])
         self.btn_verif_empreinte.setEnabled(False)
         if chemin_reference:
@@ -4764,8 +5638,15 @@ class KClonageWindow(QDialog):
                 "Vérifiez que le fichier est lisible (image créée en "
                 "mode administrateur ?) et que sha256sum est installé.")
             return
-        empreinte = donnees.decode("utf-8", "replace").splitlines()[0].split()[0]
-        empreinte = empreinte.lower()
+        lignes_sortie = donnees.decode("utf-8", "replace").split()
+        if not lignes_sortie:
+            self.logg("sha256sum n'a rien renvoyé : empreinte non calculée.")
+            QMessageBox.warning(
+                self, "Échec",
+                "sha256sum n'a renvoyé aucune empreinte.\n"
+                "Vérifiez que le fichier est lisible, puis recommencez.")
+            return
+        empreinte = lignes_sortie[0].lower()
 
         if self.mode_empreinte == "calcul":
             fichier = self.chemin_empreinte + ".sha256"
@@ -4817,20 +5698,19 @@ class KClonageWindow(QDialog):
                 "L'image a été corrompue ou modifiée depuis l'enregistrement.\n"
                 "Ne l'utilisez pas pour une restauration.")
 
-    def closeEvent(self, event):
+    def nettoyer_a_la_fermeture(self):
         if self.process is not None:
             self.logg("Fermeture de la fenêtre : arrêt de ddrescue (le journal permet la reprise)...")
             arreter_outil_fermeture(self.process, "ddrescue", log_fn=self.logg)
         if self.process_empreinte is not None:
             arreter_outil_fermeture(self.process_empreinte, "Le calcul d'empreinte", log_fn=self.logg)
-        event.accept()
 
 
 # ============================================================
 # KareDiag - Fenêtre de sauvetage de documents (Zone 17)
 # Recherche par formats et copie vers un disque annexe.
 # ============================================================
-class KSauvetageWindow(QDialog):
+class KSauvetageWindow(DialogueAvecNettoyage):
     """Zone 17 : récupération des documents d'un disque fatigué."""
 
     def __init__(self, parent=None, disque_courant=None):
@@ -4844,6 +5724,7 @@ class KSauvetageWindow(QDialog):
         self.racine_recherche = None
         self.arret = False
         self.point_montage_karediag = None
+        self.dev_mis_en_ro = None
 
         self.setStyleSheet("""
             QDialog { background-color: #181a1f; }
@@ -5033,6 +5914,15 @@ class KSauvetageWindow(QDialog):
             return
         point_existant = point_montage_de(dev)
         if point_existant:
+            if device_contient_systeme(dev):
+                # Remonter « / » (ou la clé Live) en lecture seule gèlerait
+                # le système en cours d'utilisation : on n'y touche pas.
+                self.lbl_montage.setText(f"ℹ️ {point_existant} (système actif, non modifié)")
+                self.logg(f"{dev} porte le système actif ou le support de démarrage : "
+                          "KareDiag ne le remonte pas en lecture seule (recherche possible, "
+                          "mais prudence : ce disque est en cours d'utilisation).")
+                self.point_montage_karediag = None
+                return
             if self.chk_lecture_seule.isChecked():
                 self.logg(f"{dev} déjà monté sur {point_existant} : re-montage en lecture seule...")
                 QApplication.processEvents()
@@ -5072,11 +5962,29 @@ class KSauvetageWindow(QDialog):
             self.logg("mkdir échoué : " + r_mkdir.stderr.strip())
             QMessageBox.critical(self, "Montage impossible", r_mkdir.stderr.strip() or "mkdir a échoué.")
             return
+        # Verrou au niveau du noyau : plus aucune écriture possible sur ce
+        # périphérique tant que KareDiag ne le relâche pas (démontage).
+        r_get = subprocess.run(
+            prefixe_privilege() + ["blockdev", "--getro", dev],
+            capture_output=True, text=True
+        )
+        if r_get.returncode == 0 and r_get.stdout.strip() == "0":
+            r_set = subprocess.run(
+                prefixe_privilege() + ["blockdev", "--setro", dev],
+                capture_output=True, text=True
+            )
+            if r_set.returncode == 0:
+                self.dev_mis_en_ro = dev
+                self.logg(f"{dev} verrouillé en lecture seule (noyau).")
+            else:
+                self.logg("blockdev --setro impossible : " + r_set.stderr.strip())
+        options = options_montage_lecture_seule(fstype_de(dev))
         r_mount = subprocess.run(
-            prefixe_privilege() + ["mount", "-o", "ro", dev, POINT_MONTAGE_SAUVETAGE],
+            prefixe_privilege() + ["mount", "-o", options, dev, POINT_MONTAGE_SAUVETAGE],
             capture_output=True, text=True
         )
         if r_mount.returncode != 0:
+            self.liberer_verrou_lecture_seule()
             self.logg("mount échoué : " + r_mount.stderr.strip())
             QMessageBox.critical(
                 self, "Montage impossible",
@@ -5091,6 +5999,20 @@ class KSauvetageWindow(QDialog):
         self.lbl_montage.setText(f"✅ {POINT_MONTAGE_SAUVETAGE} (lecture seule)")
         self.logg(f"{dev} monté en lecture seule sur {POINT_MONTAGE_SAUVETAGE}.")
 
+    def liberer_verrou_lecture_seule(self):
+        """Rend le périphérique inscriptible s'il a été verrouillé par KareDiag."""
+        if not self.dev_mis_en_ro:
+            return
+        r = subprocess.run(
+            prefixe_privilege() + ["blockdev", "--setrw", self.dev_mis_en_ro],
+            capture_output=True, text=True
+        )
+        if r.returncode == 0:
+            self.logg(f"{self.dev_mis_en_ro} : verrou lecture seule levé.")
+        else:
+            self.logg("blockdev --setrw impossible : " + r.stderr.strip())
+        self.dev_mis_en_ro = None
+
     def demonter(self):
         dev = self.source_selectionnee()
         if self.point_montage_karediag:
@@ -5102,6 +6024,7 @@ class KSauvetageWindow(QDialog):
                 self.logg(f"{self.point_montage_karediag} démonté.")
                 subprocess.run(prefixe_privilege() + ["rmdir", self.point_montage_karediag],
                                capture_output=True, text=True)
+                self.liberer_verrou_lecture_seule()
                 self.lbl_montage.setText("")
             else:
                 self.logg("Démontage impossible : " + r.stderr.strip())
@@ -5174,6 +6097,11 @@ class KSauvetageWindow(QDialog):
             return
         self.logg("---")
         self.logg("Recherche (" + str(len(extensions)) + " formats) dans " + racine + " ...")
+        if not self.chk_systeme.isChecked():
+            ignores = dossiers_systeme_ignores(racine)
+            if ignores:
+                self.logg("Dossiers système ignorés : " + ", ".join(ignores)
+                          + " (cochez « Inclure aussi les dossiers système » pour les explorer)")
         QApplication.processEvents()
         self.process_recherche = QProcess(self)
         self.process_recherche.setProcessChannelMode(QProcess.SeparateChannels)
@@ -5295,6 +6223,7 @@ class KSauvetageWindow(QDialog):
             if self.arret:
                 self.logg(f"Sauvetage interrompu à la demande ({i - 1}/{total} fichiers traités).")
                 break
+            cible_finale = None
             try:
                 dossier_cible = os.path.dirname(cible)
                 if dossier_cible and not os.path.isdir(dossier_cible):
@@ -5307,6 +6236,15 @@ class KSauvetageWindow(QDialog):
                 octets_ok += taille
             except Exception as e:
                 erreurs.append(f"{source} — {e}")
+                # Une copie interrompue laisse un fichier tronqué qui
+                # ressemble à un fichier valide : on le supprime. Son nom
+                # a été choisi inexistant (nom_destination_unique), donc
+                # ce n'est jamais un fichier préexistant de l'utilisateur.
+                if cible_finale and os.path.isfile(cible_finale):
+                    try:
+                        os.remove(cible_finale)
+                    except OSError:
+                        pass
                 if len(erreurs) <= 50:
                     self.logg(f"⚠ ILLISIBLE, sauté : {source}")
             if i % 5 == 0 or i == total:
@@ -5353,11 +6291,10 @@ class KSauvetageWindow(QDialog):
         except Exception as e:
             self.logg(f"⚠ Rapport non écrit : {e}")
 
-    def closeEvent(self, event):
+    def nettoyer_a_la_fermeture(self):
         self.arret = True
         if self.process_recherche is not None:
             self.process_recherche.kill()
-        event.accept()
 
 
 # ============================================================
@@ -5854,7 +6791,7 @@ class KDiskApp(QMainWindow):
 
         lbl_kredits = QLabel(
             f"oliveval17-max avec Mistral Vibe Code : KareDiag "
-            f"V-{VERSION_APPLICATION} optimisé pour Kaisen Linux — "
+            f"V-{VERSION_APPLICATION} optimisé pour Debian et dérivés — "
             f"GNU GPL v3 ou ultérieure")
         lbl_kredits.setAlignment(Qt.AlignVCenter)
         lbl_kredits.setStyleSheet("color: #7a8190; font-style: italic; font-size: 11px;")
@@ -5902,7 +6839,7 @@ class KDiskApp(QMainWindow):
         try:
             res = subprocess.run(["pkexec", "true"], capture_output=True, text=True)
             if res.returncode == 0:
-                self.lbl_status.setText("Statut : Débloqué (Mode Administrateur actif)")
+                self.lbl_status.setText("Statut : Autorisation obtenue (le mot de passe peut être redemandé à chaque action)")
                 self.lbl_status.setStyleSheet("color: #98c379; font-weight: bold;")
                 self.btn_auth.setEnabled(False)
                 self.set_zones_enabled(True)
@@ -5974,7 +6911,8 @@ class KDiskApp(QMainWindow):
         if device_contient_systeme(disque):
             QMessageBox.critical(
                 self, "Opération interdite",
-                f"{disque} contient le système d'exploitation actif.\n"
+                f"{disque} contient le système actif ou le support de démarrage "
+                "(clé Live).\n"
                 "Cette opération destructrice est refusée."
             )
             return False
@@ -6017,11 +6955,8 @@ class KDiskApp(QMainWindow):
                 self.lbl_warning_format.setText("Suppression en cours...")
                 QApplication.processEvents()
                 subprocess.run(["udevadm", "settle"], capture_output=True, text=True, timeout=30)
-                disque_sh = shlex.quote(disque)
                 cmd = prefixe_privilege() + [
-                    "bash", "-c",
-                    f"wipefs -a {disque_sh} && wipefs -a {disque_sh}?* 2>/dev/null; "
-                    f"partprobe {disque_sh}"
+                    "bash", "-c", SCRIPT_EFFACER_SIGNATURES, "kare-effacer", disque
                 ]
                 result = subprocess.run(cmd, capture_output=True, text=True)
                 if result.returncode == 0:
@@ -6114,34 +7049,9 @@ class KDiskApp(QMainWindow):
                 )
                 self.lbl_countdown_val.setStyleSheet("font-weight: bold; color: #e5c07b;")
                 QApplication.processEvents()
-                disque_sh = shlex.quote(disque)
-                script = f"""set -e
-DISQUE={disque_sh}
-wipefs -a "$DISQUE"
-wipefs -a "$DISQUE"?* 2>/dev/null || true
-partprobe "$DISQUE"
-udevadm settle
-parted -s "$DISQUE" mklabel gpt
-parted -s "$DISQUE" mkpart "KareDiag" {reglage["type"]} 1MiB 100%
-udevadm settle
-partprobe "$DISQUE"
-part=""
-essai=0
-while [ $essai -lt 20 ]; do
-    part=$(lsblk -rno NAME "$DISQUE" | sed -n '2p' || true)
-    if [ -n "$part" ]; then
-        break
-    fi
-    sleep 0.5
-    essai=$((essai + 1))
-done
-[ -n "$part" ] || exit 3
-{reglage["mkfs"]}
-sync
-udevadm settle
-"""
+                script = script_formatage(reglage["type"], reglage["mkfs"])
                 result = subprocess.run(
-                    prefixe_privilege() + ["bash", "-c", script],
+                    prefixe_privilege() + ["bash", "-c", script, "kare-formater", disque],
                     capture_output=True, text=True, timeout=1800
                 )
                 if result.returncode == 0:
@@ -6329,7 +7239,7 @@ udevadm settle
                 contenu = f"""RAPPORT D'EXPERTISE KAREDIAG - ANALYSE DE SANTÉ
 ==================================================
 Disque analysé : {disque}
-Date / Contexte : Analyse Kaisen Linux - KareDiag
+Date / Contexte : Analyse système - KareDiag
 
 1. ÉTAT DE SANTÉ GÉNÉRAL :
 - Bilan SMART global : {etat_sante}
@@ -6561,58 +7471,43 @@ def installer_lanceur_et_icone():
         pixmap = icone_karediag(128).pixmap(128, 128)
         if pixmap.isNull():
             return
-        dossier_icone = os.path.join(
-            base, ".local/share/icons/hicolor/128x128/apps")
-        os.makedirs(dossier_icone, exist_ok=True)
-        chemin_icone = os.path.join(dossier_icone, "karediag.png")
-        pixmap.save(chemin_icone, "PNG")
-
         chemin_script = os.path.abspath(sys.argv[0])
-        dossier_app = os.path.join(base, ".local/share/applications")
-        os.makedirs(dossier_app, exist_ok=True)
-        chemin_desktop = os.path.join(dossier_app, "karediag.desktop")
-        with open(chemin_desktop, "w", encoding="utf-8") as f:
-            f.write("[Desktop Entry]\n"
-                    "Type=Application\n"
-                    "Name=KareDiag\n"
-                    "Comment=Maintenance et diagnostic système\n"
-                    f"Exec=python3 \"{chemin_script}\"\n"
-                    f"Icon={chemin_icone}\n"
-                    "Terminal=false\n"
-                    "Categories=System;Utility;\n")
+        # Tout ce qui touche au dossier personnel se fait avec l'identité de
+        # l'utilisateur : pas de lien symbolique piégé suivi en root, et les
+        # fichiers et dossiers créés lui appartiennent d'emblée.
+        with en_tant_qu_utilisateur_original():
+            dossier_icone = os.path.join(
+                base, ".local/share/icons/hicolor/128x128/apps")
+            os.makedirs(dossier_icone, exist_ok=True)
+            chemin_icone = os.path.join(dossier_icone, "karediag.png")
+            pixmap.save(chemin_icone, "PNG")
 
-        if os.geteuid() == 0:
-            gid = pwd.getpwuid(uid).pw_gid
-            for chemin_fichier in (chemin_icone, chemin_desktop):
-                try:
-                    os.chown(chemin_fichier, uid, gid)
-                except Exception:
-                    pass
-            for chemin_cree in (dossier_icone, dossier_app):
-                courant = chemin_cree
-                while courant.startswith(base + os.sep):
-                    try:
-                        if os.stat(courant).st_uid == 0:
-                            os.chown(courant, uid, gid)
-                    except Exception:
-                        pass
-                    parent = os.path.dirname(courant)
-                    if parent == courant:
-                        break
-                    courant = parent
+            dossier_app = os.path.join(base, ".local/share/applications")
+            os.makedirs(dossier_app, exist_ok=True)
+            chemin_desktop = os.path.join(dossier_app, "karediag.desktop")
+            with open(chemin_desktop, "w", encoding="utf-8") as f:
+                f.write("[Desktop Entry]\n"
+                        "Type=Application\n"
+                        "Name=KareDiag\n"
+                        "Comment=Maintenance et diagnostic système\n"
+                        f"Exec=python3 \"{chemin_script}\"\n"
+                        f"Icon={chemin_icone}\n"
+                        "Terminal=false\n"
+                        "Categories=System;Utility;\n")
     except Exception:
         return
 
 
 if __name__ == "__main__":
+    sys.excepthook = gerer_exception_non_geree
     try:
         # Authentification unique : une seule demande PolicyKit au lancement.
         # Si l'utilisateur refuse ou si l'élévation échoue, l'app continue
         # en mode restreint (Zones 3, 4, 8, 9 et 10 ouvertes sans privilèges).
         if os.geteuid() != 0:
             code = elever_application()
-            if code == 0:
-                sys.exit(0)
+            if not elevation_refusee(code):
+                sys.exit(code)
 
         app = QApplication(sys.argv)
         try:
@@ -6626,7 +7521,6 @@ if __name__ == "__main__":
     except SystemExit:
         raise
     except Exception:
-        import traceback
         err = traceback.format_exc()
         try:
             if QApplication.instance() is None:
@@ -6634,6 +7528,10 @@ if __name__ == "__main__":
             QMessageBox.critical(None, "Erreur fatale KareDiag", err)
         except Exception:
             pass
-        with open(os.path.expanduser("~/karediag_erreur.txt"), "w") as f:
-            f.write(err)
+        try:
+            with en_tant_qu_utilisateur_original():
+                with open(os.path.expanduser("~/karediag_erreur.txt"), "w") as f:
+                    f.write(err)
+        except Exception:
+            pass
         sys.exit(1)
