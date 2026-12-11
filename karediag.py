@@ -6790,7 +6790,7 @@ class KDiskApp(QMainWindow):
         layout_zone18 = QHBoxLayout()
 
         lbl_kredits = QLabel(
-            f"oliveval17-max avec Mistral Vibe Code : KareDiag "
+            f"oliveval17-max avec Mistral Vibe Code et Claude (Anthropic) : KareDiag "
             f"V-{VERSION_APPLICATION} optimisé pour Debian et dérivés — "
             f"GNU GPL v3 ou ultérieure")
         lbl_kredits.setAlignment(Qt.AlignVCenter)
