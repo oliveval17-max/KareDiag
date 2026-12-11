@@ -2619,13 +2619,27 @@ PREFIXES_MONTAGE_LIVE = (
 )
 
 
+def liste_points_montage(sortie_lsblk):
+    """Décode une sortie « lsblk -rno MOUNTPOINT(S) » en liste de chemins.
+
+    En mode brut, lsblk écrit les espaces sous la forme \\x20 et sépare les
+    montages multiples d'une même partition par la séquence \\x0a (et non
+    par un vrai retour à la ligne) : « /\\x0a/home » désigne DEUX montages.
+    """
+    points = []
+    for mot in sortie_lsblk.split():
+        for morceau in mot.split("\\x0a"):
+            point = re.sub(r"\\x([0-9a-fA-F]{2})",
+                           lambda m: chr(int(m.group(1), 16)), morceau)
+            if point and point not in points:
+                points.append(point)
+    return points
+
+
 def points_montage_proteges(sortie_lsblk):
     """Extrait d'une sortie « lsblk -rno MOUNTPOINT(S) » les points protégés."""
     trouves = []
-    for mot in sortie_lsblk.split():
-        # En mode brut, lsblk écrit les espaces sous la forme \x20.
-        point = re.sub(r"\\x([0-9a-fA-F]{2})",
-                       lambda m: chr(int(m.group(1), 16)), mot)
+    for point in liste_points_montage(sortie_lsblk):
         if not point.startswith("/"):
             continue
         point = os.path.normpath(point)
@@ -2963,34 +2977,68 @@ def demonter_chemin(chemin_part, log_fn=None):
     return erreurs
 
 
+def points_montage_partition(chemin_part):
+    """Liste tous les points de montage d'une partition ([SWAP] compris).
+
+    Interroge MOUNTPOINTS (tous les montages, util-linux >= 2.37) avec
+    repli sur MOUNTPOINT. Renvoie None si lsblk est inutilisable.
+    """
+    for colonne in ("MOUNTPOINTS", "MOUNTPOINT"):
+        try:
+            res = subprocess.run(
+                ["lsblk", "-rno", colonne, chemin_part],
+                capture_output=True, text=True, timeout=30
+            )
+        except Exception:
+            continue
+        if res.returncode == 0:
+            return liste_points_montage(res.stdout)
+    return None
+
+
+MAX_DEMONTAGES_PAR_PARTITION = 8
+
+
 def demonter_destination(chemin, log_fn=None):
     """Démonte les partitions et désactive le swap du disque ou de la partition cible.
 
-    Renvoie la liste des erreurs (vide si tout est démonté proprement).
+    Une partition peut être montée plusieurs fois (sous-volumes btrfs,
+    montage manuel en double) : on démonte en boucle jusqu'à ce qu'il ne
+    reste plus aucun montage. Renvoie la liste des erreurs (vide si tout
+    est démonté proprement).
     """
     erreurs = []
     try:
         res = subprocess.run(
-            ["lsblk", "-rno", "NAME,MOUNTPOINT", chemin],
-            capture_output=True, text=True
+            ["lsblk", "-rno", "NAME", chemin],
+            capture_output=True, text=True, timeout=30
         )
-        for ligne in res.stdout.splitlines():
-            parties = ligne.split(None, 1)
-            if len(parties) < 2:
-                continue
-            chemin_part = f"/dev/{parties[0]}"
-            point = parties[1].strip()
-            if point == "[SWAP]":
-                r = subprocess.run(
-                    prefixe_privilege() + ["swapoff", chemin_part],
-                    capture_output=True, text=True
-                )
-                if r.returncode != 0:
-                    erreurs.append(f"swapoff {chemin_part} : {r.stderr.strip()}")
-                elif log_fn:
-                    log_fn(f"Swap désactivé sur {chemin_part}")
-            elif point:
-                erreurs.extend(demonter_chemin(chemin_part, log_fn))
+        for nom in res.stdout.split():
+            chemin_part = f"/dev/{nom}"
+            for _ in range(MAX_DEMONTAGES_PAR_PARTITION):
+                points = points_montage_partition(chemin_part)
+                if points is None:
+                    erreurs.append(f"lsblk illisible pour {chemin_part}")
+                    break
+                if "[SWAP]" in points:
+                    r = subprocess.run(
+                        prefixe_privilege() + ["swapoff", chemin_part],
+                        capture_output=True, text=True
+                    )
+                    if r.returncode != 0:
+                        erreurs.append(f"swapoff {chemin_part} : {r.stderr.strip()}")
+                    elif log_fn:
+                        log_fn(f"Swap désactivé sur {chemin_part}")
+                    break
+                if not points:
+                    break
+                err = demonter_chemin(chemin_part, log_fn)
+                if err:
+                    erreurs.extend(err)
+                    break
+            else:
+                erreurs.append(f"{chemin_part} reste monté après "
+                               f"{MAX_DEMONTAGES_PAR_PARTITION} tentatives")
         subprocess.run(["udevadm", "settle"], capture_output=True, text=True, timeout=30)
     except Exception as e:
         erreurs.append(str(e))

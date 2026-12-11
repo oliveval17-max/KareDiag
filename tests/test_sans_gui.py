@@ -277,7 +277,7 @@ class TestProtectionDisques(unittest.TestCase):
     def setUpClass(cls):
         cls.kd = EnvironnementKareDiag()
         for nom in ("POINTS_MONTAGE_PROTEGES", "PREFIXES_MONTAGE_LIVE",
-                    "points_montage_proteges"):
+                    "liste_points_montage", "points_montage_proteges"):
             cls.kd.charger(nom)
         cls.f = staticmethod(cls.kd.env["points_montage_proteges"])
 
@@ -300,6 +300,13 @@ class TestProtectionDisques(unittest.TestCase):
     def test_montages_multiples_sur_une_partition(self):
         # Btrfs : une seule partition, plusieurs montages (MOUNTPOINTS).
         self.assertEqual(self.f("/ /home /var/log"), ["/", "/home"])
+
+    def test_montages_multiples_au_format_reel_de_lsblk(self):
+        # lsblk -r sépare les montages par la SÉQUENCE \\x0a, pas par un
+        # vrai retour à la ligne : « /mnt/x\\x0a/ » = deux montages.
+        self.assertEqual(self.f("/mnt/x\\x0a/"), ["/"])
+        self.assertEqual(self.f("/\\x0a/home"), ["/", "/home"])
+        self.assertEqual(self.f("/media/a\\x0a/media/b"), [])
 
     def test_pas_de_faux_positif_sur_prefixe_proche(self):
         # /homework ou /cdrom2 ne sont pas /home ou /cdrom.
@@ -1396,3 +1403,70 @@ class TestSensors3Conf(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
+
+
+class FauxSubprocess:
+    """Simule lsblk/umount/swapoff pour une partition montée plusieurs fois."""
+
+    class _Res:
+        def __init__(self, sortie="", code=0):
+            self.stdout, self.stderr, self.returncode = sortie, "", code
+
+    def __init__(self, montages, swap=False):
+        self.montages = list(montages)
+        self.swap = swap
+        self.appels = []
+
+    def run(self, commande, **kw):
+        self.appels.append(commande)
+        if commande[0] == "lsblk":
+            colonne = commande[2]
+            if colonne == "NAME":
+                return self._Res("sdz1\n")
+            if colonne == "MOUNTPOINTS":
+                if self.swap:
+                    return self._Res("[SWAP]\n")
+                return self._Res("\\x0a".join(self.montages) + "\n")
+        if "umount" in commande:
+            if self.montages:
+                self.montages.pop()
+            return self._Res()
+        if "swapoff" in commande:
+            self.swap = False
+            return self._Res()
+        return self._Res()
+
+
+class TestDemontageMontagesMultiples(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.kd = EnvironnementKareDiag()
+        for nom in ("liste_points_montage", "prefixe_privilege",
+                    "points_montage_partition", "MAX_DEMONTAGES_PAR_PARTITION",
+                    "demonter_chemin", "demonter_destination"):
+            cls.kd.charger(nom)
+        cls.kd.env["time"] = type("T", (), {"sleep": staticmethod(lambda s: None)})
+        cls.kd.env["prefixe_privilege"] = lambda: []
+
+    def lancer(self, faux):
+        self.kd.env["subprocess"] = faux
+        try:
+            return self.kd.env["demonter_destination"]("/dev/sdz")
+        finally:
+            self.kd.env["subprocess"] = subprocess
+
+    def test_partition_montee_trois_fois_entierement_demontee(self):
+        faux = FauxSubprocess(["/mnt/a", "/mnt/b", "/mnt/c"])
+        self.assertEqual(self.lancer(faux), [])
+        self.assertEqual(faux.montages, [])
+        self.assertEqual(sum(1 for c in faux.appels if "umount" in c), 3)
+
+    def test_partition_non_montee_ne_demonte_rien(self):
+        faux = FauxSubprocess([])
+        self.assertEqual(self.lancer(faux), [])
+        self.assertFalse(any("umount" in c for c in faux.appels))
+
+    def test_swap_desactive(self):
+        faux = FauxSubprocess([], swap=True)
+        self.assertEqual(self.lancer(faux), [])
+        self.assertTrue(any("swapoff" in c for c in faux.appels))
