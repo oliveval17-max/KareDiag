@@ -47,7 +47,7 @@ from PyQt5.QtGui import (QColor, QBrush, QIcon, QPixmap, QPainter, QPen,
                          QFont, QPainterPath)
 
 NOM_APPLICATION = "KareDiag"
-VERSION_APPLICATION = "8.6.6"
+VERSION_APPLICATION = "8.7.0"
 
 
 # ============================================================

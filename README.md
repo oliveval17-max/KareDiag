@@ -1,6 +1,6 @@
 # 🩺 KareDiag
 
-**KareDiag V-8.6.6** — Logiciel de maintenance, de diagnostic et de sauvetage de disques pour Linux, en un seul fichier Python (`karediag.py`), interface 100 % française à thème sombre.
+**KareDiag V-8.7.0** — Logiciel de maintenance, de diagnostic et de sauvetage de disques pour Linux, en un seul fichier Python (`karediag.py`), interface 100 % française à thème sombre.
 
 *Conception : oliveval17-max avec Mistral Vibe Code — optimisé pour Debian et dérivés 🇫🇷*
 
@@ -66,7 +66,7 @@ Construisez puis installez le paquet (voir [deb/README.md](deb/README.md)) :
 
 ```bash
 ./deb/construire_deb.sh
-sudo apt install ./karediag_8.6.6_all.deb
+sudo apt install ./karediag_8.7.0_all.deb
 ```
 
 Le paquet installe tout au niveau système (`/usr/bin/karediag`, icône et lanceur partagés).
@@ -147,4 +147,4 @@ KareDiag est un logiciel libre distribué sous licence **GNU GPL v3 ou ultérieu
 
 ## ✒️ Crédits
 
-KareDiag — **oliveval17-max avec Mistral Vibe Code** : KareDiag V-8.6.6 optimisé pour Debian et dérivés 🇫🇷
+KareDiag — **oliveval17-max avec Mistral Vibe Code** : KareDiag V-8.7.0 optimisé pour Debian et dérivés 🇫🇷
