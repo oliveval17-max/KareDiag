@@ -2671,6 +2671,18 @@ def device_contient_systeme(chemin):
 # depuis le dernier enregistrement du journal.
 DELAI_ARRET_DDRESCUE_MS = 60000
 
+COULEUR_AVERTISSEMENT_JOURNAL = "#f5a623"  # orange : attire l'œil sans effrayer
+
+
+def html_ligne_avertissement(message):
+    """Ligne de journal en orange et en gras (l'échappement HTML protège
+    contre un message contenant « < » ou « & »)."""
+    texte = (message.replace("&", "&amp;").replace("<", "&lt;")
+             .replace(">", "&gt;"))
+    return (f'<span style="color:{COULEUR_AVERTISSEMENT_JOURNAL}; '
+            f'font-weight:bold;">{texte}</span>')
+
+
 def nettoyer_sortie_terminal(texte):
     """Retire les séquences d'écran des outils en mode texte (ddrescue,
     PhotoRec) : déplacement du curseur, couleurs, effacement. Dans un
@@ -5101,6 +5113,10 @@ class KClonageWindow(DialogueAvecNettoyage):
     def logg(self, message):
         self.log_text.append(message)
 
+    def logg_avertissement(self, message):
+        """Ligne d'avertissement en orange, bien visible dans le flot vert."""
+        self.log_text.append(html_ligne_avertissement(message))
+
     def verifier_outils(self):
         if shutil.which("ddrescue"):
             return True
@@ -5454,8 +5470,9 @@ class KClonageWindow(DialogueAvecNettoyage):
     def arreter(self):
         if self.process is not None:
             self.arret_demande = True
-            self.logg("Arrêt demandé : ddrescue termine d'écrire son journal "
-                      f"(jusqu'à {DELAI_ARRET_DDRESCUE_MS // 1000} s), patientez...")
+            self.logg_avertissement(
+                "Arrêt demandé : ddrescue termine d'écrire son journal "
+                f"(jusqu'à {DELAI_ARRET_DDRESCUE_MS // 1000} s), patientez...")
             self.process.terminate()
             QTimer.singleShot(DELAI_ARRET_DDRESCUE_MS, self.forcer_arret)
 

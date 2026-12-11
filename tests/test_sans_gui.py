@@ -1113,6 +1113,26 @@ class TestSystemeActifNonRemonte(unittest.TestCase):
         self.fail("monter_lecture_seule introuvable")
 
 
+class TestLigneAvertissementJournal(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.kd = EnvironnementKareDiag()
+        cls.kd.charger("COULEUR_AVERTISSEMENT_JOURNAL")
+        cls.f = staticmethod(cls.kd.charger("html_ligne_avertissement"))
+
+    def test_orange_et_gras(self):
+        html = self.f("patientez...")
+        self.assertIn("#f5a623", html)
+        self.assertIn("bold", html)
+        self.assertIn("patientez...", html)
+
+    def test_ni_rouge_ni_html_injecte(self):
+        html = self.f("a <b>&</b>")
+        self.assertNotIn("<b>", html)
+        self.assertIn("&lt;b&gt;&amp;&lt;/b&gt;", html)
+        self.assertNotIn("red", html.lower())
+
+
 class TestElevationRefusee(unittest.TestCase):
     """Quand ouvrir la fenêtre restreinte après la tentative pkexec."""
 
