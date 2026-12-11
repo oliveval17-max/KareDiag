@@ -489,7 +489,7 @@ class KPVWindow(QDialog):
 
 # ============================================================
 # KareDiag - Zone 11 : vérification des mises à jour et paquets
-# (Debian/Kaisen : APT/DPKG — contrôles sans modification)
+# (Debian et dérivés : APT/DPKG — contrôles sans modification)
 # ============================================================
 class KMAJWindow(QDialog):
     """Zone 11 : état des mises à jour et santé des paquets APT/DPKG."""
@@ -608,7 +608,7 @@ class KMAJWindow(QDialog):
     def lancer_maj_listes(self):
         if shutil.which("apt-get") is None:
             self.log("[KO] apt-get introuvable : vérification réservée aux "
-                     "distributions à base de Debian (Kaisen Linux).")
+                     "distributions à base de Debian (Debian, Ubuntu, Mint...).")
             return
         self.set_boutons(False)
         self.log(f"\n[{datetime.now().strftime('%H:%M:%S')}] "
@@ -625,7 +625,7 @@ class KMAJWindow(QDialog):
     def lister_maj_disponibles(self):
         if shutil.which("apt") is None:
             self.log("[KO] apt introuvable : vérification réservée aux "
-                     "distributions à base de Debian (Kaisen Linux).")
+                     "distributions à base de Debian (Debian, Ubuntu, Mint...).")
             return
         self.set_boutons(False)
         self.log("\n[*] Recherche des paquets à mettre à jour...")
@@ -672,7 +672,7 @@ class KMAJWindow(QDialog):
     def lister_orphelins(self):
         if shutil.which("apt-get") is None:
             self.log("[KO] apt-get introuvable : vérification réservée aux "
-                     "distributions à base de Debian (Kaisen Linux).")
+                     "distributions à base de Debian (Debian, Ubuntu, Mint...).")
             return
         self.set_boutons(False)
         self.log("\n[*] Recherche des paquets orphelins (simulation d'autoremove)...")
@@ -6791,7 +6791,7 @@ class KDiskApp(QMainWindow):
 
         lbl_kredits = QLabel(
             f"oliveval17-max avec Mistral Vibe Code : KareDiag "
-            f"V-{VERSION_APPLICATION} optimisé pour Kaisen Linux — "
+            f"V-{VERSION_APPLICATION} optimisé pour Debian et dérivés — "
             f"GNU GPL v3 ou ultérieure")
         lbl_kredits.setAlignment(Qt.AlignVCenter)
         lbl_kredits.setStyleSheet("color: #7a8190; font-style: italic; font-size: 11px;")
@@ -7239,7 +7239,7 @@ class KDiskApp(QMainWindow):
                 contenu = f"""RAPPORT D'EXPERTISE KAREDIAG - ANALYSE DE SANTÉ
 ==================================================
 Disque analysé : {disque}
-Date / Contexte : Analyse Kaisen Linux - KareDiag
+Date / Contexte : Analyse système - KareDiag
 
 1. ÉTAT DE SANTÉ GÉNÉRAL :
 - Bilan SMART global : {etat_sante}
