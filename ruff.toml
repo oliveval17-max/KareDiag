@@ -1,0 +1,9 @@
+# Contrôle de qualité de KareDiag (ruff).
+# Volontairement limité aux erreurs réelles, pas au style :
+#   E9 = erreurs de syntaxe ; F = pyflakes (noms non définis, imports ou
+#   variables inutiles, f-strings sans variable) ; B = pièges courants
+#   (arguments mutables par défaut, expressions sans effet...).
+# Les règles de mise en forme (longueur de ligne, guillemets...) sont
+# exclues exprès : elles feraient du bruit sans trouver de bug.
+[lint]
+select = ["E9", "F", "B"]
