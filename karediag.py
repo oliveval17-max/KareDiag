@@ -4119,8 +4119,8 @@ class KAuditCompareWindow(QDialog):
             def table_statut(statut, motif, couleur):
                 items = [x for x in d["lignes_diff"] if x["statut"] == statut]
                 if not items:
-                    return (f'<tr><td colspan="4" style="color:#606b7d;text-align:center;">'
-                            f"Aucune recommandation pour ce statut</td></tr>")
+                    return ('<tr><td colspan="4" style="color:#606b7d;text-align:center;">'
+                            "Aucune recommandation pour ce statut</td></tr>")
                 html = ""
                 for x in items:
                     rec = x["rec"]

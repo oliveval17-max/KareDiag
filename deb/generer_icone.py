@@ -238,7 +238,7 @@ def generer_jeu(dossier, moteur="pur"):
     if moteur == "qt":
         try:
             application_qt()
-            from PyQt5.QtGui import QImage  # charge réellement la liaison Qt
+            from PyQt5.QtGui import QImage  # noqa: F401  (charge réellement la liaison Qt)
             qt_disponible = True
         except Exception:
             qt_disponible = False

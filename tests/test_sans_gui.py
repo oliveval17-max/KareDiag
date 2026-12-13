@@ -597,7 +597,7 @@ class TestErreursNonGerees(unittest.TestCase):
 
     def _erreur(self):
         try:
-            1 / 0
+            1 / 0  # noqa: B018  (erreur volontaire pour le test)
         except ZeroDivisionError:
             import sys
             return sys.exc_info()
@@ -642,7 +642,7 @@ class TestErreursNonGerees(unittest.TestCase):
         self.assertFalse(self.kd.env["_erreur_en_cours"])
 
     def test_ctrl_c_n_est_pas_avale(self):
-        import sys, io
+        import sys
         appels = []
         ancien = sys.__excepthook__
         sys.__excepthook__ = lambda *a: appels.append(a[0])

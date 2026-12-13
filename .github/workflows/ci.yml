@@ -15,6 +15,11 @@ jobs:
         with:
           python-version: "3.x"
 
+      - name: "Contrôle de qualité (ruff, erreurs réelles et non le style)"
+        run: |
+          pip install "ruff>=0.16,<0.17"
+          ruff check .
+
       - name: Compilation des sources
         run: |
           python3 -m py_compile karediag.py deb/generer_icone.py
