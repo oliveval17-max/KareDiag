@@ -10,7 +10,32 @@
 
 ## ⚠️ Avertissement important
 
-Certaines zones sont **destructrices par nature** : le clonage (Zone 4) **écrase systématiquement la destination** (disque ou image), le formatage (Zone 5) efface vos données, la suppression de partitions est irréversible. Relisez toujours la cible sélectionnée avant de confirmer. Aucune sauvegarde ne remplace un utilisateur attentif !
+Certaines zones sont **destructrices par nature** : le clonage (Zone 4) **écrase systématiquement la destination** (disque ou image), le formatage et la suppression de partitions (Zone 7) effacent vos données de façon irréversible. Relisez toujours la cible sélectionnée avant de confirmer. Aucune sauvegarde ne remplace un utilisateur attentif !
+
+---
+
+## 🔍 Transparence et limites connues
+
+KareDiag s'adresse au **grand public amateur** : quelqu'un qui veut tenter de récupérer ses données ou vérifier l'état de sa machine sans maîtriser la ligne de commande. Il réunit en une seule fenêtre, en français, des outils qui existent déjà séparément (ddrescue, PhotoRec, TestDisk, smartmontools…) et ne prétend remplacer ni GParted, ni Clonezilla, ni aucun d'eux.
+
+**Comment il a été conçu.** Par un amateur, avec l'aide de deux IA : **Mistral (Vibe Code)** et **Claude (Anthropic)**. Chaque correction a été relue, vérifiée dans le code, puis testée sur de **vrais disques sacrifiables** (liste dans [TESTS_MANUELS.md](TESTS_MANUELS.md)). Le dépôt contient aussi des tests automatiques et un contrôle de qualité du code (ruff) à chaque modification.
+
+**Où il fonctionne.**
+- **Linux uniquement, famille Debian** (apt). Il n'a **jamais été prévu pour Windows ni pour macOS**, et ne le sera pas.
+- Testé sur **Linux Mint, MX Linux et Zorin OS** (y compris en session Live). Rien n'est garanti sur les autres familles de distributions.
+
+**Ce qu'il faut savoir avant de s'en servir.**
+- Il peut **détruire des données** (clonage, formatage, suppression de partitions). Il refuse d'agir sur le disque du système et sur la clé Live, demande des confirmations claires et prévient si un clonage repris n'a plus la même source ; mais **essayez-le d'abord sur un disque sans importance**.
+- Il s'exécute avec les **droits administrateur** (fenêtre de mot de passe standard de Linux, `pkexec`).
+- Il est fourni **sans aucune garantie**, comme le prévoit la licence GPL.
+- Un disque monté via un adaptateur USB n'expose pas toujours son état SMART : la lecture peut alors être « inconnue ».
+
+**Limites techniques connues.**
+- Tout le code est dans **un seul fichier** (~7 600 lignes). Son découpage en modules est prévu.
+- Pendant certaines opérations longues (formatage, suppression de partitions, certains tests), **la fenêtre peut sembler figée** : elle travaille. Le déplacement de ces opérations en arrière-plan est envisagé.
+- L'interface utilise **PyQt5**. Un passage à PyQt6 est envisagé à long terme.
+
+Remarques, bugs et idées sont les bienvenus : [ouvrir un ticket](https://github.com/oliveval17-max/KareDiag/issues). Les critiques constructives font progresser le projet.
 
 ---
 
@@ -150,6 +175,9 @@ Rechargez KareDiag : la Zone 15 remonte températures, ventilateurs et tensions.
 
 - [x] **Montage en lecture seule** d'un disque/partition fatigué — réalisé dans la **Zone 17** (sauvetage de documents)
 - [x] Distribuer le `.deb` via les pages GitHub Releases — https://github.com/oliveval17-max/KareDiag/releases
+- [x] Fiabilisation complète (revue de code, protections, reprise de clonage, tests sur disques réels, contrôle de qualité en CI)
+- [ ] Opérations longues (formatage, suppression de partitions, tests) en **arrière-plan**, pour que la fenêtre ne se fige plus — à faire si le besoin se confirme
+- [ ] **Découpage** de `karediag.py` en modules, puis passage à **PyQt6** — maintenance à long terme
 - [ ] Montage **en lecture seule d'une image disque** (explorer/extraire une image .img sans re-cloner) — en suspens
 
 ---
