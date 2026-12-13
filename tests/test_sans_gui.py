@@ -1420,14 +1420,21 @@ class FauxSubprocess:
     def run(self, commande, **kw):
         self.appels.append(commande)
         if commande[0] == "lsblk":
-            colonne = commande[2]
+            options, colonne, cible = commande[1], commande[2], commande[3]
             if colonne == "NAME":
-                return self._Res("sdz1\n")
+                # Comme le vrai lsblk : le disque, puis ses partitions.
+                return self._Res("sdz\nsdz1\n")
             if colonne == "MOUNTPOINTS":
+                seul = "d" in options
+                if cible == "/dev/sdz" and seul:
+                    return self._Res("\n")  # le disque lui-même n'est pas monté
                 if self.swap:
                     return self._Res("[SWAP]\n")
+                # Sans -d, lsblk sur le disque renvoie aussi ses partitions.
                 return self._Res("\\x0a".join(self.montages) + "\n")
         if "umount" in commande:
+            if commande[-1] == "/dev/sdz":
+                return self._Res("", 32)  # « non monté »
             if self.montages:
                 self.montages.pop()
             return self._Res()
@@ -1460,6 +1467,12 @@ class TestDemontageMontagesMultiples(unittest.TestCase):
         self.assertEqual(self.lancer(faux), [])
         self.assertEqual(faux.montages, [])
         self.assertEqual(sum(1 for c in faux.appels if "umount" in c), 3)
+
+    def test_le_disque_entier_n_est_jamais_demonte(self):
+        faux = FauxSubprocess(["/mnt/a"])
+        self.assertEqual(self.lancer(faux), [])
+        self.assertFalse(any(c[-1] == "/dev/sdz" for c in faux.appels
+                             if "umount" in c))
 
     def test_partition_non_montee_ne_demonte_rien(self):
         faux = FauxSubprocess([])

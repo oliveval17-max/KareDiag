@@ -3016,12 +3016,14 @@ def points_montage_partition(chemin_part):
     """Liste tous les points de montage d'une partition ([SWAP] compris).
 
     Interroge MOUNTPOINTS (tous les montages, util-linux >= 2.37) avec
-    repli sur MOUNTPOINT. Renvoie None si lsblk est inutilisable.
+    repli sur MOUNTPOINT. L'option -d limite la réponse au périphérique
+    lui-même : sans elle, un disque renverrait les montages de ses
+    partitions. Renvoie None si lsblk est inutilisable.
     """
     for colonne in ("MOUNTPOINTS", "MOUNTPOINT"):
         try:
             res = subprocess.run(
-                ["lsblk", "-rno", colonne, chemin_part],
+                ["lsblk", "-drno", colonne, chemin_part],
                 capture_output=True, text=True, timeout=30
             )
         except Exception:
