@@ -277,7 +277,7 @@ class TestProtectionDisques(unittest.TestCase):
     def setUpClass(cls):
         cls.kd = EnvironnementKareDiag()
         for nom in ("POINTS_MONTAGE_PROTEGES", "PREFIXES_MONTAGE_LIVE",
-                    "points_montage_proteges"):
+                    "liste_points_montage", "points_montage_proteges"):
             cls.kd.charger(nom)
         cls.f = staticmethod(cls.kd.env["points_montage_proteges"])
 
@@ -300,6 +300,13 @@ class TestProtectionDisques(unittest.TestCase):
     def test_montages_multiples_sur_une_partition(self):
         # Btrfs : une seule partition, plusieurs montages (MOUNTPOINTS).
         self.assertEqual(self.f("/ /home /var/log"), ["/", "/home"])
+
+    def test_montages_multiples_au_format_reel_de_lsblk(self):
+        # lsblk -r sépare les montages par la SÉQUENCE \\x0a, pas par un
+        # vrai retour à la ligne : « /mnt/x\\x0a/ » = deux montages.
+        self.assertEqual(self.f("/mnt/x\\x0a/"), ["/"])
+        self.assertEqual(self.f("/\\x0a/home"), ["/", "/home"])
+        self.assertEqual(self.f("/media/a\\x0a/media/b"), [])
 
     def test_pas_de_faux_positif_sur_prefixe_proche(self):
         # /homework ou /cdrom2 ne sont pas /home ou /cdrom.
@@ -1396,3 +1403,134 @@ class TestSensors3Conf(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
+
+
+class FauxSubprocess:
+    """Simule lsblk/umount/swapoff pour une partition montée plusieurs fois."""
+
+    class _Res:
+        def __init__(self, sortie="", code=0):
+            self.stdout, self.stderr, self.returncode = sortie, "", code
+
+    def __init__(self, montages, swap=False):
+        self.montages = list(montages)
+        self.swap = swap
+        self.appels = []
+
+    def run(self, commande, **kw):
+        self.appels.append(commande)
+        if commande[0] == "lsblk":
+            options, colonne, cible = commande[1], commande[2], commande[3]
+            if colonne == "NAME":
+                # Comme le vrai lsblk : le disque, puis ses partitions.
+                return self._Res("sdz\nsdz1\n")
+            if colonne == "MOUNTPOINTS":
+                seul = "d" in options
+                if cible == "/dev/sdz" and seul:
+                    return self._Res("\n")  # le disque lui-même n'est pas monté
+                if self.swap:
+                    return self._Res("[SWAP]\n")
+                # Sans -d, lsblk sur le disque renvoie aussi ses partitions.
+                return self._Res("\\x0a".join(self.montages) + "\n")
+        if "umount" in commande:
+            if commande[-1] == "/dev/sdz":
+                return self._Res("", 32)  # « non monté »
+            if self.montages:
+                self.montages.pop()
+            return self._Res()
+        if "swapoff" in commande:
+            self.swap = False
+            return self._Res()
+        return self._Res()
+
+
+class TestDemontageMontagesMultiples(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.kd = EnvironnementKareDiag()
+        for nom in ("liste_points_montage", "prefixe_privilege",
+                    "points_montage_partition", "MAX_DEMONTAGES_PAR_PARTITION",
+                    "demonter_chemin", "demonter_destination"):
+            cls.kd.charger(nom)
+        cls.kd.env["time"] = type("T", (), {"sleep": staticmethod(lambda s: None)})
+        cls.kd.env["prefixe_privilege"] = lambda: []
+
+    def lancer(self, faux):
+        self.kd.env["subprocess"] = faux
+        try:
+            return self.kd.env["demonter_destination"]("/dev/sdz")
+        finally:
+            self.kd.env["subprocess"] = subprocess
+
+    def test_partition_montee_trois_fois_entierement_demontee(self):
+        faux = FauxSubprocess(["/mnt/a", "/mnt/b", "/mnt/c"])
+        self.assertEqual(self.lancer(faux), [])
+        self.assertEqual(faux.montages, [])
+        self.assertEqual(sum(1 for c in faux.appels if "umount" in c), 3)
+
+    def test_le_disque_entier_n_est_jamais_demonte(self):
+        faux = FauxSubprocess(["/mnt/a"])
+        self.assertEqual(self.lancer(faux), [])
+        self.assertFalse(any(c[-1] == "/dev/sdz" for c in faux.appels
+                             if "umount" in c))
+
+    def test_partition_non_montee_ne_demonte_rien(self):
+        faux = FauxSubprocess([])
+        self.assertEqual(self.lancer(faux), [])
+        self.assertFalse(any("umount" in c for c in faux.appels))
+
+    def test_swap_desactive(self):
+        faux = FauxSubprocess([], swap=True)
+        self.assertEqual(self.lancer(faux), [])
+        self.assertTrue(any("swapoff" in c for c in faux.appels))
+
+
+class TestCopieParBlocs(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.kd = EnvironnementKareDiag()
+        import shutil as _shutil
+        cls.kd.env["shutil"] = _shutil
+        cls.kd.charger("TAILLE_BLOC_COPIE")
+        cls.f = staticmethod(cls.kd.charger("copier_fichier_par_blocs"))
+
+    def setUp(self):
+        self.dossier = tempfile.mkdtemp()
+        self.source = os.path.join(self.dossier, "source.bin")
+        self.donnees = os.urandom(10_000)
+        with open(self.source, "wb") as f:
+            f.write(self.donnees)
+        os.utime(self.source, (1_000_000_000, 1_000_000_000))
+        self.cible = os.path.join(self.dossier, "cible.bin")
+
+    def test_copie_complete_et_date_conservee(self):
+        self.assertTrue(self.f(self.source, self.cible, taille_bloc=1024))
+        with open(self.cible, "rb") as f:
+            self.assertEqual(f.read(), self.donnees)
+        self.assertEqual(int(os.stat(self.cible).st_mtime), 1_000_000_000)
+
+    def test_interface_rendue_entre_les_blocs(self):
+        appels = []
+        self.f(self.source, self.cible, apres_bloc=lambda: appels.append(1),
+               taille_bloc=1024)
+        self.assertEqual(len(appels), 10)  # 10 000 octets / 1 024
+
+    def test_arret_en_cours_de_copie_supprime_le_fichier_incomplet(self):
+        compteur = []
+
+        def arret():
+            compteur.append(1)
+            return len(compteur) >= 3
+
+        self.assertFalse(self.f(self.source, self.cible, doit_arreter=arret,
+                                taille_bloc=1024))
+        self.assertFalse(os.path.exists(self.cible))
+        self.assertTrue(os.path.exists(self.source))
+
+    def test_ne_remplace_jamais_un_fichier_existant(self):
+        with open(self.cible, "wb") as f:
+            f.write(b"precieux")
+        with self.assertRaises(FileExistsError):
+            self.f(self.source, self.cible)
+        with open(self.cible, "rb") as f:
+            self.assertEqual(f.read(), b"precieux")

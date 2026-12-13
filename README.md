@@ -1,6 +1,6 @@
 # 🩺 KareDiag
 
-**KareDiag V-8.7.1** — Logiciel de maintenance, de diagnostic et de sauvetage de disques pour Linux, en un seul fichier Python (`karediag.py`), interface 100 % française à thème sombre.
+**KareDiag V-8.7.2** — Logiciel de maintenance, de diagnostic et de sauvetage de disques pour Linux, en un seul fichier Python (`karediag.py`), interface 100 % française à thème sombre.
 
 *Conception : oliveval17-max avec Mistral Vibe Code et Claude (Anthropic) — optimisé pour Debian et dérivés 🇫🇷*
 
@@ -66,7 +66,7 @@ Construisez puis installez le paquet (voir [deb/README.md](deb/README.md)) :
 
 ```bash
 ./deb/construire_deb.sh
-sudo apt install ./karediag_8.7.1_all.deb
+sudo apt install ./karediag_8.7.2_all.deb
 ```
 
 Le paquet installe tout au niveau système (`/usr/bin/karediag`, icône et lanceur partagés).
@@ -126,7 +126,7 @@ Rechargez KareDiag : la Zone 15 remonte températures, ventilateurs et tensions.
 
 ## 🛠️ Développement
 
-- **Un seul fichier** : `karediag.py` (~6 400 lignes, PyQt5, aucune dépendance Python externe).
+- **Un seul fichier** : `karediag.py` (~7 600 lignes, PyQt5, aucune dépendance Python externe).
 - Chaque zone est une classe `QDialog` dédiée (`KRcupWindow`, `KClonageWindow`, `KCapteursWindow`, …) ouverte depuis la fenêtre principale.
 - L'**icône et le drapeau sont dessinés en pur code** (QPainter, aucun fichier binaire embarqué) ; l'icône reproduit fidèlement le SVG de conception (écran sombre, « K » cyan, pastille verte).
 - Les privilèges : élévation unique au lancement (`elever_application` via pkexec) ou authentification à la demande (Zone 1) ; en mode élevé, l'installation du lanceur vise l'utilisateur d'origine (`PKEXEC_UID`).
@@ -147,4 +147,4 @@ KareDiag est un logiciel libre distribué sous licence **GNU GPL v3 ou ultérieu
 
 ## ✒️ Crédits
 
-KareDiag — **oliveval17-max avec Mistral Vibe Code et Claude (Anthropic)** : KareDiag V-8.7.1 optimisé pour Debian et dérivés 🇫🇷
+KareDiag — **oliveval17-max avec Mistral Vibe Code et Claude (Anthropic)** : KareDiag V-8.7.2 optimisé pour Debian et dérivés 🇫🇷

@@ -47,7 +47,7 @@ from PyQt5.QtGui import (QColor, QBrush, QIcon, QPixmap, QPainter, QPen,
                          QFont, QPainterPath)
 
 NOM_APPLICATION = "KareDiag"
-VERSION_APPLICATION = "8.7.1"
+VERSION_APPLICATION = "8.7.2"
 
 
 # ============================================================
@@ -2619,13 +2619,27 @@ PREFIXES_MONTAGE_LIVE = (
 )
 
 
+def liste_points_montage(sortie_lsblk):
+    """Décode une sortie « lsblk -rno MOUNTPOINT(S) » en liste de chemins.
+
+    En mode brut, lsblk écrit les espaces sous la forme \\x20 et sépare les
+    montages multiples d'une même partition par la séquence \\x0a (et non
+    par un vrai retour à la ligne) : « /\\x0a/home » désigne DEUX montages.
+    """
+    points = []
+    for mot in sortie_lsblk.split():
+        for morceau in mot.split("\\x0a"):
+            point = re.sub(r"\\x([0-9a-fA-F]{2})",
+                           lambda m: chr(int(m.group(1), 16)), morceau)
+            if point and point not in points:
+                points.append(point)
+    return points
+
+
 def points_montage_proteges(sortie_lsblk):
     """Extrait d'une sortie « lsblk -rno MOUNTPOINT(S) » les points protégés."""
     trouves = []
-    for mot in sortie_lsblk.split():
-        # En mode brut, lsblk écrit les espaces sous la forme \x20.
-        point = re.sub(r"\\x([0-9a-fA-F]{2})",
-                       lambda m: chr(int(m.group(1), 16)), mot)
+    for point in liste_points_montage(sortie_lsblk):
         if not point.startswith("/"):
             continue
         point = os.path.normpath(point)
@@ -2944,6 +2958,41 @@ udevadm settle
 """
 
 
+TAILLE_BLOC_COPIE = 4 * 1024 * 1024
+
+
+def copier_fichier_par_blocs(source, cible, doit_arreter=None, apres_bloc=None,
+                             taille_bloc=TAILLE_BLOC_COPIE):
+    """Copie un fichier par blocs (métadonnées conservées, comme copy2).
+
+    Entre deux blocs, appelle apres_bloc() (pour garder l'interface vivante)
+    puis doit_arreter() : si celle-ci est vraie, la copie s'arrête et le
+    fichier incomplet est supprimé. Renvoie True si la copie est complète,
+    False si elle a été interrompue ; les erreurs de lecture ou d'écriture
+    sont propagées à l'appelant.
+    """
+    interrompu = False
+    with open(source, "rb") as src, open(cible, "xb") as dst:
+        while True:
+            bloc = src.read(taille_bloc)
+            if not bloc:
+                break
+            dst.write(bloc)
+            if apres_bloc:
+                apres_bloc()
+            if doit_arreter and doit_arreter():
+                interrompu = True
+                break
+    if interrompu:
+        try:
+            os.remove(cible)
+        except OSError:
+            pass
+        return False
+    shutil.copystat(source, cible)
+    return True
+
+
 def demonter_chemin(chemin_part, log_fn=None):
     erreurs = []
     r = None
@@ -2963,34 +3012,70 @@ def demonter_chemin(chemin_part, log_fn=None):
     return erreurs
 
 
+def points_montage_partition(chemin_part):
+    """Liste tous les points de montage d'une partition ([SWAP] compris).
+
+    Interroge MOUNTPOINTS (tous les montages, util-linux >= 2.37) avec
+    repli sur MOUNTPOINT. L'option -d limite la réponse au périphérique
+    lui-même : sans elle, un disque renverrait les montages de ses
+    partitions. Renvoie None si lsblk est inutilisable.
+    """
+    for colonne in ("MOUNTPOINTS", "MOUNTPOINT"):
+        try:
+            res = subprocess.run(
+                ["lsblk", "-drno", colonne, chemin_part],
+                capture_output=True, text=True, timeout=30
+            )
+        except Exception:
+            continue
+        if res.returncode == 0:
+            return liste_points_montage(res.stdout)
+    return None
+
+
+MAX_DEMONTAGES_PAR_PARTITION = 8
+
+
 def demonter_destination(chemin, log_fn=None):
     """Démonte les partitions et désactive le swap du disque ou de la partition cible.
 
-    Renvoie la liste des erreurs (vide si tout est démonté proprement).
+    Une partition peut être montée plusieurs fois (sous-volumes btrfs,
+    montage manuel en double) : on démonte en boucle jusqu'à ce qu'il ne
+    reste plus aucun montage. Renvoie la liste des erreurs (vide si tout
+    est démonté proprement).
     """
     erreurs = []
     try:
         res = subprocess.run(
-            ["lsblk", "-rno", "NAME,MOUNTPOINT", chemin],
-            capture_output=True, text=True
+            ["lsblk", "-rno", "NAME", chemin],
+            capture_output=True, text=True, timeout=30
         )
-        for ligne in res.stdout.splitlines():
-            parties = ligne.split(None, 1)
-            if len(parties) < 2:
-                continue
-            chemin_part = f"/dev/{parties[0]}"
-            point = parties[1].strip()
-            if point == "[SWAP]":
-                r = subprocess.run(
-                    prefixe_privilege() + ["swapoff", chemin_part],
-                    capture_output=True, text=True
-                )
-                if r.returncode != 0:
-                    erreurs.append(f"swapoff {chemin_part} : {r.stderr.strip()}")
-                elif log_fn:
-                    log_fn(f"Swap désactivé sur {chemin_part}")
-            elif point:
-                erreurs.extend(demonter_chemin(chemin_part, log_fn))
+        for nom in res.stdout.split():
+            chemin_part = f"/dev/{nom}"
+            for _ in range(MAX_DEMONTAGES_PAR_PARTITION):
+                points = points_montage_partition(chemin_part)
+                if points is None:
+                    erreurs.append(f"lsblk illisible pour {chemin_part}")
+                    break
+                if "[SWAP]" in points:
+                    r = subprocess.run(
+                        prefixe_privilege() + ["swapoff", chemin_part],
+                        capture_output=True, text=True
+                    )
+                    if r.returncode != 0:
+                        erreurs.append(f"swapoff {chemin_part} : {r.stderr.strip()}")
+                    elif log_fn:
+                        log_fn(f"Swap désactivé sur {chemin_part}")
+                    break
+                if not points:
+                    break
+                err = demonter_chemin(chemin_part, log_fn)
+                if err:
+                    erreurs.extend(err)
+                    break
+            else:
+                erreurs.append(f"{chemin_part} reste monté après "
+                               f"{MAX_DEMONTAGES_PAR_PARTITION} tentatives")
         subprocess.run(["udevadm", "settle"], capture_output=True, text=True, timeout=30)
     except Exception as e:
         erreurs.append(str(e))
@@ -5324,7 +5409,13 @@ class KClonageWindow(DialogueAvecNettoyage):
             )
             return
 
-        tailles = {b["nom"]: b["taille"] for b in self.blocs if isinstance(b["taille"], int)}
+        # Tailles relues à l'instant : les disques ont pu être débranchés ou
+        # remplacés depuis l'ouverture de la fenêtre.
+        try:
+            blocs_actuels = lister_blocs() or self.blocs
+        except Exception:
+            blocs_actuels = self.blocs
+        tailles = {b["nom"]: b["taille"] for b in blocs_actuels if isinstance(b["taille"], int)}
         if type_src == "fichier":
             taille_src = os.path.getsize(src)
         else:
@@ -6230,7 +6321,16 @@ class KSauvetageWindow(DialogueAvecNettoyage):
                     os.makedirs(dossier_cible, exist_ok=True)
                     a_rendre.append(dossier_cible)
                 cible_finale = nom_destination_unique(cible)
-                shutil.copy2(source, cible_finale)
+                complet = copier_fichier_par_blocs(
+                    source, cible_finale,
+                    doit_arreter=lambda: self.arret,
+                    apres_bloc=QApplication.processEvents)
+                if not complet:
+                    # Arrêt demandé en cours de copie : fichier incomplet
+                    # déjà supprimé, on s'arrête là.
+                    self.logg(f"Sauvetage interrompu à la demande "
+                              f"({i - 1}/{total} fichiers copiés en entier).")
+                    break
                 a_rendre.append(cible_finale)
                 copies_ok += 1
                 octets_ok += taille
