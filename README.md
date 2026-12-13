@@ -81,6 +81,21 @@ sudo apt install python3 python3-pyqt5 policykit-1 smartmontools \
     usbutils pciutils
 ```
 
+### Utiliser KareDiag dans une session Live
+
+Dans une session Live (clé USB), rien n'est installé : il faut d'abord ajouter les outils, puis lancer KareDiag depuis le dépôt.
+
+```bash
+sudo apt update
+sudo apt install -y git python3-pyqt5 gddrescue testdisk smartmontools
+git clone https://github.com/oliveval17-max/KareDiag.git
+cd KareDiag
+python3 karediag.py
+```
+
+- Testé en session Live sous **Zorin OS 18** (Ubuntu 24.04) : la clé Live et son système sont protégés contre tout formatage, effacement ou clonage (Zones 4 et 7).
+- Le support Live, toujours plein à 100 %, n'est pas compté comme un disque saturé dans l'audit.
+
 - **GPU NVIDIA** (facultatif) : si les pilotes NVIDIA sont installés, `nvidia-smi` fournit température, ventilateur, charge, puissance et mémoire vidéo en Zone 15 — sans lui, la section GPU est simplement absente.
 - **lm-sensors** est facultatif mais recommandé (détection complète des ventilateurs et tensions, voir ci-dessous).
 
