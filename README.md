@@ -28,6 +28,7 @@ KareDiag s'adresse au **grand public amateur** : quelqu'un qui veut tenter de r�
 - Il peut **détruire des données** (clonage, formatage, suppression de partitions). Il refuse d'agir sur le disque du système et sur la clé Live, demande des confirmations claires et prévient si un clonage repris n'a plus la même source ; mais **essayez-le d'abord sur un disque sans importance**.
 - Il s'exécute avec les **droits administrateur** (fenêtre de mot de passe standard de Linux, `pkexec`).
 - Il est fourni **sans aucune garantie**, comme le prévoit la licence GPL.
+- Les tests destructifs en réel ont été faits sur des disques **SATA/USB** ; les **NVMe / M.2** n'ont pas encore été testés en écriture (c'est prévu).
 - Un disque monté via un adaptateur USB n'expose pas toujours son état SMART : la lecture peut alors être « inconnue ».
 
 **Limites techniques connues.**
@@ -176,6 +177,7 @@ Rechargez KareDiag : la Zone 15 remonte températures, ventilateurs et tensions.
 - [x] **Montage en lecture seule** d'un disque/partition fatigué — réalisé dans la **Zone 17** (sauvetage de documents)
 - [x] Distribuer le `.deb` via les pages GitHub Releases — https://github.com/oliveval17-max/KareDiag/releases
 - [x] Fiabilisation complète (revue de code, protections, reprise de clonage, tests sur disques réels, contrôle de qualité en CI)
+- [ ] **Tests destructifs en réel sur disques NVMe / M.2** (protocole : [TESTS_MANUELS.md](TESTS_MANUELS.md), section E) — à faire
 - [ ] Opérations longues (formatage, suppression de partitions, tests) en **arrière-plan**, pour que la fenêtre ne se fige plus — à faire si le besoin se confirme
 - [ ] **Découpage** de `karediag.py` en modules, puis passage à **PyQt6** — maintenance à long terme
 - [ ] Montage **en lecture seule d'une image disque** (explorer/extraire une image .img sans re-cloner) — en suspens

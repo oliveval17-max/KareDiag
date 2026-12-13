@@ -181,3 +181,30 @@ Disques de test uniquement (le test 3 écrit sur le disque SOURCE de test).
    Relancez le même clonage.
    **Attendu** : la boîte affiche « ⚠ Le début du disque source a CHANGÉ... »
    et « Repartir de zéro » est le bouton par défaut.
+
+
+## E. Disques NVMe et M.2 (à faire — pas encore réalisés en réel)
+
+Les tests destructifs ci-dessus ont été faits sur des disques SATA/USB. Ceux-ci
+restent à faire sur un **NVMe ou M.2 secondaire sans importance**.
+
+> ⚠ **Règle de sécurité absolue** : en ajoutant un second NVMe, Linux peut
+> **renuméroter** les disques : le disque système peut devenir `nvme1n1` au
+> lieu de `nvme0n1`. Identifiez toujours le disque de test par son **MODÈLE,
+> sa TAILLE et son NUMÉRO DE SÉRIE**, jamais par son nom :
+> `lsblk -o NAME,SIZE,MODEL,SERIAL,MOUNTPOINTS`. Le disque qui porte `/` et
+> `/boot/efi` ne doit jamais être touché.
+
+À vérifier, un par un :
+- **E1. Attributs NVMe** (Zone 5, « Attributs NVMe ») : avec le disque entier
+  sélectionné, puis avec une de ses partitions (`nvmeXn1pY`). Attendu : usure et
+  température lisibles, ou un message clair si `nvme-cli` manque.
+- **E2. Suppression des partitions** (Zone 7) sur le NVMe de test. Attendu : plus
+  aucune partition (`lsblk`), démontage préalable correct (noms en `…n1p1`).
+- **E3. Formatage** ext4, NTFS, FAT32 (Zone 7), vérifié avec `blkid`.
+- **E4. Clonage** NVMe de test → image, puis image → NVMe de test (Zone 4),
+  avec arrêt puis reprise (comme D2 et D6). Attendu : refus si la destination
+  est le disque système.
+- **E5. Protection du système** : sélectionner le NVMe système en Zone 7 et en
+  Zone 4 comme cible. Attendu : « Opération interdite », avant toute confirmation.
+- **E6. Sauvetage en lecture seule** (Zone 17) d'une partition du NVMe de test.
