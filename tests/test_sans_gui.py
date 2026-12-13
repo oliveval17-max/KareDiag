@@ -1534,3 +1534,44 @@ class TestCopieParBlocs(unittest.TestCase):
             self.f(self.source, self.cible)
         with open(self.cible, "rb") as f:
             self.assertEqual(f.read(), b"precieux")
+
+
+class TestAuditPartitionsLive(unittest.TestCase):
+    """Un support Live plein à 100 % n'est pas une alerte d'espace disque."""
+
+    SORTIE_ZORIN_LIVE = (
+        "Filesystem     Type     1024-blocks    Used Available Capacity Mounted on\n"
+        "/dev/loop0     squashfs     3000000 3000000         0     100% /rofs\n"
+        "efivarfs       efivarfs         256     166        86      66% /sys/firmware/efi/efivars\n"
+        "/dev/sdb1      iso9660      4000000 4000000         0     100% /cdrom\n"
+        "/dev/sdb3      ext4        11000000   40000  10400000       1% /var/log\n"
+        "/dev/sda1      ext4       480000000   90000 455000000       1% /media/zorin/KAREDIAG\n"
+        "/dev/nvme0n1p2 ext4       240000000 36000000 192000000     16% /\n"
+    )
+
+    @classmethod
+    def setUpClass(cls):
+        cls.kd = EnvironnementKareDiag()
+        cls.kd.charger("FS_IGNORES_AUDIT_ESPACE")
+        cls.f = staticmethod(cls.kd.charger("partitions_depuis_df"))
+
+    def test_support_live_et_pseudo_systemes_ignores(self):
+        points = [p["mountpoint"] for p in self.f(self.SORTIE_ZORIN_LIVE)]
+        self.assertNotIn("/cdrom", points)
+        self.assertNotIn("/rofs", points)
+        self.assertNotIn("/sys/firmware/efi/efivars", points)
+
+    def test_vraies_partitions_conservees(self):
+        points = [p["mountpoint"] for p in self.f(self.SORTIE_ZORIN_LIVE)]
+        self.assertEqual(points, ["/var/log", "/media/zorin/KAREDIAG", "/"])
+
+    def test_un_vrai_disque_plein_reste_signale(self):
+        sortie = ("Filesystem Type 1024-blocks Used Available Capacity Mounted on\n"
+                  "/dev/sdc1 ext4 1000 980 20 98% /mnt/donnees\n")
+        res = self.f(sortie)
+        self.assertEqual(res[0]["percent_used"], 98)
+
+    def test_point_de_montage_avec_espace(self):
+        sortie = ("Filesystem Type 1024-blocks Used Available Capacity Mounted on\n"
+                  "/dev/sdc1 ext4 1000 100 900 10% /media/Ma cle\n")
+        self.assertEqual(self.f(sortie)[0]["mountpoint"], "/media/Ma cle")

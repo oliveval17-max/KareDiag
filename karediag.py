@@ -47,7 +47,7 @@ from PyQt5.QtGui import (QColor, QBrush, QIcon, QPixmap, QPainter, QPen,
                          QFont, QPainterPath)
 
 NOM_APPLICATION = "KareDiag"
-VERSION_APPLICATION = "8.7.2"
+VERSION_APPLICATION = "8.7.3"
 
 
 # ============================================================
@@ -1270,26 +1270,30 @@ class KAlertesWindow(QDialog):
 
     def verifier_partitions_saturees(self):
         self.log("[*] Espace disque des partitions montées...")
-        ok, sortie = self.run_cmd(["df", "-P"])
+        ok, sortie = self.run_cmd(["df", "-PT"])
         if not ok:
             self.log("[INFO] Lecture de l'espace disque impossible.")
             return
         saturees = 0
         for ligne in sortie.splitlines()[1:]:
             champs = ligne.split()
-            if len(champs) < 6 or not champs[0].startswith("/dev/"):
+            if len(champs) < 7 or not champs[0].startswith("/dev/"):
                 continue
             if any(champs[0].startswith(p) for p in ("/dev/loop", "/dev/squashfs")):
                 continue
+            # Support Live (ISO), toujours plein à 100 % : pas une alerte.
+            if champs[1].lower() in FS_IGNORES_AUDIT_ESPACE:
+                continue
             try:
-                pourcentage = int(champs[4].rstrip("%"))
+                pourcentage = int(champs[5].rstrip("%"))
             except ValueError:
                 continue
+            point = " ".join(champs[6:])
             if pourcentage > 95:
-                self.signaler(True, f"{champs[0]} monté sur {champs[5]} : {pourcentage} % occupé.")
+                self.signaler(True, f"{champs[0]} monté sur {point} : {pourcentage} % occupé.")
                 saturees += 1
             elif pourcentage > 90:
-                self.signaler(False, f"{champs[0]} monté sur {champs[5]} : {pourcentage} % occupé.")
+                self.signaler(False, f"{champs[0]} monté sur {point} : {pourcentage} % occupé.")
                 saturees += 1
         if saturees == 0:
             self.log("[OK] Aucune partition saturée (> 90 %).")
@@ -2034,22 +2038,43 @@ def audit_smart_status(disque):
     return "Inconnu (privilèges refusés ou disque non supporté)"
 
 
-def audit_partitions():
+# Systèmes de fichiers qui n'ont aucun sens dans un audit d'espace disque :
+# un support Live (ISO) est en lecture seule et toujours plein à 100 % ;
+# efivarfs, squashfs, etc. sont des pseudo-systèmes ou des images.
+FS_IGNORES_AUDIT_ESPACE = {
+    "iso9660", "udf", "squashfs", "efivarfs", "overlay", "tmpfs",
+    "devtmpfs", "ramfs", "sysfs", "proc", "cgroup2", "securityfs",
+}
+
+
+def partitions_depuis_df(sortie_df):
+    """Extrait les partitions réelles d'une sortie « df -PlT »."""
     parts = []
-    ok, out, _ = audit_run_cmd(["df", "-Pl"])
-    if not ok:
-        return parts
-    for ligne in out.splitlines()[1:]:
+    for ligne in sortie_df.splitlines()[1:]:
         cols = ligne.split()
-        if len(cols) < 6 or not cols[5].startswith("/"):
+        if len(cols) < 7:
             continue
-        percu = cols[4].rstrip("%")
-        if not percu.isdigit():
+        source, type_fs, pourcent = cols[0], cols[1].lower(), cols[5]
+        point = " ".join(cols[6:])
+        if not point.startswith("/"):
             continue
-        if cols[0].startswith((("/dev/loop", "tmpfs", "udev", "overlay", "squashfs"))):
+        pct = pourcent.rstrip("%")
+        if not pct.isdigit():
             continue
-        parts.append({"mountpoint": cols[5], "filesystem": cols[0], "percent_used": int(percu)})
+        if type_fs in FS_IGNORES_AUDIT_ESPACE:
+            continue
+        if source.startswith(("/dev/loop", "tmpfs", "udev", "overlay", "squashfs")):
+            continue
+        parts.append({"mountpoint": point, "filesystem": source,
+                      "percent_used": int(pct)})
     return parts
+
+
+def audit_partitions():
+    ok, out, _ = audit_run_cmd(["df", "-PlT"])
+    if not ok:
+        return []
+    return partitions_depuis_df(out)
 
 
 def audit_secure_boot():

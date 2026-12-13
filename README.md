@@ -1,6 +1,6 @@
 # 🩺 KareDiag
 
-**KareDiag V-8.7.2** — Logiciel de maintenance, de diagnostic et de sauvetage de disques pour Linux, en un seul fichier Python (`karediag.py`), interface 100 % française à thème sombre.
+**KareDiag V-8.7.3** — Logiciel de maintenance, de diagnostic et de sauvetage de disques pour Linux, en un seul fichier Python (`karediag.py`), interface 100 % française à thème sombre.
 
 *Conception : oliveval17-max avec Mistral Vibe Code et Claude (Anthropic) — optimisé pour Debian et dérivés 🇫🇷*
 
@@ -66,7 +66,7 @@ Construisez puis installez le paquet (voir [deb/README.md](deb/README.md)) :
 
 ```bash
 ./deb/construire_deb.sh
-sudo apt install ./karediag_8.7.2_all.deb
+sudo apt install ./karediag_8.7.3_all.deb
 ```
 
 Le paquet installe tout au niveau système (`/usr/bin/karediag`, icône et lanceur partagés).
@@ -80,6 +80,21 @@ sudo apt install python3 python3-pyqt5 policykit-1 smartmontools \
     gddrescue testdisk hdparm lm-sensors nvme-cli parted util-linux \
     usbutils pciutils
 ```
+
+### Utiliser KareDiag dans une session Live
+
+Dans une session Live (clé USB), rien n'est installé : il faut d'abord ajouter les outils, puis lancer KareDiag depuis le dépôt.
+
+```bash
+sudo apt update
+sudo apt install -y git python3-pyqt5 gddrescue testdisk smartmontools
+git clone https://github.com/oliveval17-max/KareDiag.git
+cd KareDiag
+python3 karediag.py
+```
+
+- Testé en session Live sous **Zorin OS 18** (Ubuntu 24.04) : la clé Live et son système sont protégés contre tout formatage, effacement ou clonage (Zones 4 et 7).
+- Le support Live, toujours plein à 100 %, n'est pas compté comme un disque saturé dans l'audit.
 
 - **GPU NVIDIA** (facultatif) : si les pilotes NVIDIA sont installés, `nvidia-smi` fournit température, ventilateur, charge, puissance et mémoire vidéo en Zone 15 — sans lui, la section GPU est simplement absente.
 - **lm-sensors** est facultatif mais recommandé (détection complète des ventilateurs et tensions, voir ci-dessous).
@@ -147,4 +162,4 @@ KareDiag est un logiciel libre distribué sous licence **GNU GPL v3 ou ultérieu
 
 ## ✒️ Crédits
 
-KareDiag — **oliveval17-max avec Mistral Vibe Code et Claude (Anthropic)** : KareDiag V-8.7.2 optimisé pour Debian et dérivés 🇫🇷
+KareDiag — **oliveval17-max avec Mistral Vibe Code et Claude (Anthropic)** : KareDiag V-8.7.3 optimisé pour Debian et dérivés 🇫🇷
