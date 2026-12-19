@@ -1,6 +1,6 @@
 # 🩺 KareDiag
 
-**KareDiag V-8.7.3** — Logiciel de maintenance, de diagnostic et de sauvetage de disques pour Linux, en un seul fichier Python (`karediag.py`), interface 100 % française à thème sombre.
+**KareDiag V-8.8.0** — Logiciel de maintenance, de diagnostic et de sauvetage de disques pour Linux, en un seul fichier Python (`karediag.py`), interface 100 % française à thème sombre.
 
 *Conception : oliveval17-max avec Mistral Vibe Code et Claude (Anthropic) — optimisé pour Debian et dérivés 🇫🇷*
 
@@ -32,7 +32,8 @@ KareDiag s'adresse au **grand public amateur** : quelqu'un qui veut tenter de r�
 
 **Limites techniques connues.**
 - Tout le code est dans **un seul fichier** (~7 600 lignes). Son découpage en modules est prévu.
-- Pendant certaines opérations longues (formatage, suppression de partitions, certains tests), **la fenêtre peut sembler figée** : elle travaille. Le déplacement de ces opérations en arrière-plan est envisagé.
+- Pendant une opération à ne pas interrompre (formatage, suppression de partitions, lecture SMART…), la fenêtre reste affichée mais **ignore volontairement les clics et la fermeture**.
+- Le formatage n'affiche pas de pourcentage : sa durée n'est pas prévisible.
 - L'interface utilise **PyQt5**. Un passage à PyQt6 est envisagé à long terme.
 
 Remarques, bugs et idées sont les bienvenus : [ouvrir un ticket](https://github.com/oliveval17-max/KareDiag/issues). Les critiques constructives font progresser le projet.
@@ -91,7 +92,7 @@ Construisez puis installez le paquet (voir [deb/README.md](deb/README.md)) :
 
 ```bash
 ./deb/construire_deb.sh
-sudo apt install ./karediag_8.7.3_all.deb
+sudo apt install ./karediag_8.8.0_all.deb
 ```
 
 Le paquet installe tout au niveau système (`/usr/bin/karediag`, icône et lanceur partagés).
@@ -176,7 +177,7 @@ Rechargez KareDiag : la Zone 15 remonte températures, ventilateurs et tensions.
 - [x] **Montage en lecture seule** d'un disque/partition fatigué — réalisé dans la **Zone 17** (sauvetage de documents)
 - [x] Distribuer le `.deb` via les pages GitHub Releases — https://github.com/oliveval17-max/KareDiag/releases
 - [x] Fiabilisation complète (revue de code, protections, reprise de clonage, tests sur disques réels, contrôle de qualité en CI)
-- [ ] Opérations longues (formatage, suppression de partitions, tests) en **arrière-plan**, pour que la fenêtre ne se fige plus — à faire si le besoin se confirme
+- [x] Opérations longues (formatage, suppression de partitions, SMART, audit, sauvetage) en **arrière-plan**, en priorité basse pour que le PC reste utilisable
 - [ ] **Découpage** de `karediag.py` en modules, puis passage à **PyQt6** — maintenance à long terme
 - [ ] Montage **en lecture seule d'une image disque** (explorer/extraire une image .img sans re-cloner) — en suspens
 
@@ -190,4 +191,4 @@ KareDiag est un logiciel libre distribué sous licence **GNU GPL v3 ou ultérieu
 
 ## ✒️ Crédits
 
-KareDiag — **oliveval17-max avec Mistral Vibe Code et Claude (Anthropic)** : KareDiag V-8.7.3 optimisé pour Debian et dérivés 🇫🇷
+KareDiag — **oliveval17-max avec Mistral Vibe Code et Claude (Anthropic)** : KareDiag V-8.8.0 optimisé pour Debian et dérivés 🇫🇷

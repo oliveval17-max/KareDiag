@@ -181,3 +181,29 @@ Disques de test uniquement (le test 3 écrit sur le disque SOURCE de test).
    Relancez le même clonage.
    **Attendu** : la boîte affiche « ⚠ Le début du disque source a CHANGÉ... »
    et « Repartir de zéro » est le bouton par défaut.
+
+## F. Fluidité pendant les tâches de fond (version 8.8.0)
+
+Disques de test uniquement. Pendant chaque opération : déplacez la fenêtre,
+tapez du texte dans un éditeur, ouvrez une page web.
+
+### F1. Formatage et suppression des partitions (Zone 7) ⚠
+Formatez en ext4, NTFS puis FAT32, puis supprimez les partitions. Essayez de
+fermer KareDiag pendant l'opération.
+**Attendu** : la fenêtre reste dessinée, la fermeture est ignorée jusqu'à la
+fin, puis tout redevient cliquable.
+
+### F2. Clonage Disque → Disque, arrêt et reprise (Zone 4) ⚠
+La ligne « Commande » doit contenir `--odirect`. Refaites D2 et D6 (étapes 1 et 2).
+Pendant le clonage : `watch -n1 "grep -E '^(Dirty|Writeback):' /proc/meminfo"`.
+**Attendu** : ces deux valeurs n'augmentent pas fortement à cause du clonage ; le débit est comparable
+à celui de la 8.7.3 (notez les deux). Arrêtez, reprenez aussitôt et laissez
+tourner plus d'une minute : le clonage repris ne doit pas s'arrêter seul.
+
+### F3. Sauvetage de documents (Zone 17)
+Copiez plusieurs Go, puis recommencez et cliquez **Arrêter** en cours de route.
+**Attendu** : la progression avance, l'arrêt répond, le rapport est écrit.
+
+### F4. SMART (Zone 5) et capteurs (Zone 15)
+Lecture SMART sur un disque en veille, puis surveillance à 1 s.
+**Attendu** : aucune fenêtre grisée « ne répond pas ».

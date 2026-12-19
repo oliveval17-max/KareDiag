@@ -1,0 +1,241 @@
+#!/usr/bin/env python3
+"""Tests de réactivité de l'interface (PyQt5 requis, aucun matériel touché).
+
+Un « battement » de 20 ms tourne dans le fil de l'interface : le plus long
+silence mesuré est la durée pendant laquelle la fenêtre était figée.
+À lancer à la main : python3 tests/test_avec_gui.py
+"""
+
+import os
+import subprocess
+import sys
+import tempfile
+import time
+import unittest
+from unittest import mock
+
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
+try:
+    from PyQt5.QtCore import QObject, QProcess, QTimer, Qt, QThread
+    from PyQt5.QtTest import QTest
+    from PyQt5.QtWidgets import QApplication, QMessageBox, QPushButton, QWidget
+except ImportError:
+    print("PyQt5 absent : tests d'interface ignorés.")
+    sys.exit(0)
+
+import karediag as kd  # noqa: E402
+
+app = QApplication.instance() or QApplication([])
+GEL_MAX = 0.4
+
+
+class Battement(QObject):
+    def __enter__(self):
+        self.dernier = time.monotonic()
+        self.silence = 0.0
+        self.minuteur = QTimer()
+        self.minuteur.timeout.connect(self.battre)
+        self.minuteur.start(20)
+        return self
+
+    def battre(self):
+        maintenant = time.monotonic()
+        self.silence = max(self.silence, maintenant - self.dernier)
+        self.dernier = maintenant
+
+    def __exit__(self, *_):
+        self.battre()
+        self.minuteur.stop()
+
+
+def attendre(condition, delai=10):
+    fin = time.monotonic() + delai
+    while not condition() and time.monotonic() < fin:
+        app.processEvents()
+        time.sleep(0.005)
+    return condition()
+
+
+class TestArrierePlan(unittest.TestCase):
+    def test_commande_longue_ne_fige_pas(self):
+        with Battement() as b:
+            r = kd.executer_commande(["sh", "-c", "sleep 1.5; echo ok"],
+                                     capture_output=True, text=True)
+        self.assertEqual((r.returncode, r.stdout), (0, "ok\n"))
+        self.assertLess(b.silence, GEL_MAX)
+
+    def test_erreurs_transmises(self):
+        with self.assertRaises(FileNotFoundError):
+            kd.executer_commande(["commande-inexistante-kd"])
+        with self.assertRaises(subprocess.TimeoutExpired):
+            kd.executer_commande(["sleep", "5"], timeout=0.2)
+        self.assertIsNone(QApplication.overrideCursor())
+
+    def test_clic_et_fermeture_ignores_puis_retablis(self):
+        fenetre = QWidget()
+        bouton = QPushButton("x", fenetre)
+        clics = []
+        bouton.clicked.connect(lambda: clics.append(1))
+        fenetre.show()
+        QTimer.singleShot(150, lambda: QTest.mouseClick(bouton, Qt.LeftButton))
+        QTimer.singleShot(200, fenetre.close)
+        kd.executer_commande(["sleep", "0.6"])
+        self.assertEqual(clics, [])
+        self.assertTrue(fenetre.isVisible())
+        QTest.mouseClick(bouton, Qt.LeftButton)
+        self.assertEqual(clics, [1])
+        fenetre.close()
+        self.assertFalse(fenetre.isVisible())
+
+    def test_messages_affiches_dans_le_fil_de_l_interface(self):
+        recus = []
+
+        def travail(log_fn):
+            for i in range(5):
+                log_fn(i)
+
+        kd.en_arriere_plan(travail, log_fn=lambda m: recus.append(
+            (m, QThread.currentThread() == app.thread())))
+        self.assertEqual(recus, [(i, True) for i in range(5)])
+
+
+class TestZones(unittest.TestCase):
+    def test_formatage_et_suppression_sans_gel(self):
+        fenetre = kd.KDiskApp()
+        fenetre.combo_disks.clear()
+        fenetre.combo_disks.addItem("factice", "/dev/kd-factice")
+        fenetre.show()
+        vrai_run = subprocess.run
+        lancees = []
+
+        def faux_run(args, **kw):
+            lancees.append(args)
+            if "bash" in args:  # jamais de vraie commande destructive
+                return vrai_run(["sleep", "1.5"], **kw)
+            return vrai_run(["true"], **kw)
+
+        with mock.patch.object(kd.subprocess, "run", faux_run), \
+                mock.patch.object(kd, "device_contient_systeme", lambda d: False), \
+                mock.patch.object(kd.shutil, "which", lambda n: "/bin/" + n), \
+                mock.patch.object(QMessageBox, "question", return_value=QMessageBox.Yes), \
+                mock.patch.object(QMessageBox, "information") as info, \
+                mock.patch.object(QMessageBox, "critical") as critique:
+            for action in (fenetre.lancer_formatage, fenetre.supprimer_partitions):
+                fenetre.combo_disks.clear()
+                fenetre.combo_disks.addItem("factice", "/dev/kd-factice")
+                with Battement() as b:
+                    action()
+                self.assertLess(b.silence, GEL_MAX)
+        self.assertEqual(critique.call_count, 0, critique.call_args)
+        self.assertEqual(info.call_count, 2)
+        self.assertEqual(sum("bash" in a for a in lancees), 2)
+        fenetre.close()
+
+    def sauvetage(self, dossier, nombre, taille):
+        source = os.path.join(dossier, "src")
+        dest = os.path.join(dossier, "dst")
+        os.makedirs(source)
+        os.makedirs(dest)
+        f = kd.KSauvetageWindow()
+        f.show()
+        f.resultats = []
+        for i in range(nombre):
+            chemin = os.path.join(source, f"f{i}.jpg")
+            with open(chemin, "wb") as h:
+                h.write(os.urandom(1024) * (taille // 1024))
+            f.resultats.append((chemin, taille))
+        f.racine_recherche = source
+        f.txt_destination.setText(dest)
+        return f, source, dest
+
+    def test_sauvetage_complet(self):
+        with tempfile.TemporaryDirectory() as d:
+            f, source, dest = self.sauvetage(d, 300, 200 * 1024)
+            f.resultats.append((os.path.join(source, "disparu.jpg"), 10))
+            with mock.patch.object(QMessageBox, "information"), Battement() as b:
+                f.lancer_sauvetage()
+            self.assertLess(b.silence, GEL_MAX)
+            for i in range(300):
+                with open(os.path.join(source, f"f{i}.jpg"), "rb") as a, \
+                        open(os.path.join(dest, f"f{i}.jpg"), "rb") as c:
+                    self.assertEqual(a.read(), c.read())
+            self.assertTrue(f.btn_sauver.isEnabled())
+            f.close()
+
+    def test_sauvetage_arret_par_le_bouton(self):
+        with tempfile.TemporaryDirectory() as d:
+            f, _, dest = self.sauvetage(d, 3, 1024)
+            vraie = kd.copier_fichier_par_blocs
+
+            def lente(*a, **k):
+                time.sleep(0.5)
+                return vraie(*a, **k)
+
+            QTimer.singleShot(200, lambda: QTest.mouseClick(f.btn_arreter, Qt.LeftButton))
+            with mock.patch.object(QMessageBox, "information"), \
+                    mock.patch.object(kd, "copier_fichier_par_blocs", lente):
+                f.lancer_sauvetage()
+            self.assertIn("interrompu", f.log_text.toPlainText())
+            self.assertNotIn("f2.jpg", os.listdir(dest))
+            f.close()
+
+    def test_capteurs_lents_sans_gel(self):
+        f = kd.KCapteursWindow()
+
+        def lent():
+            time.sleep(1)
+            return [1000.0], [], []
+
+        with mock.patch.object(f, "mesurer_capteurs", lent), Battement() as b:
+            f.basculer_surveillance_capteurs()
+            self.assertTrue(attendre(lambda: f.table_capteurs.rowCount() > 0))
+        self.assertLess(b.silence, GEL_MAX)
+        f.close()
+        self.assertTrue(attendre(lambda: not kd.FilDeFond.actifs))
+
+    def test_outil_bavard(self):
+        """Un outil qui écrit 200 000 lignes ne fige ni ne gonfle le journal."""
+        f = kd.KOutilsDisquesWindow()
+        with Battement() as b:
+            f.lancer_process(["seq", "200000"], "bavard", lourd=True)
+            self.assertTrue(attendre(lambda: f.process is None))
+        self.assertLess(b.silence, GEL_MAX)
+        self.assertIn("200000", f.log_text.toPlainText())
+        self.assertIn("code retour 0", f.log_text.toPlainText())
+        f.close()
+
+    def test_journal_borne_et_rapide(self):
+        f = kd.KOutilsDisquesWindow()
+        f.show()
+        pire = 0
+        for lot in range(60):
+            f.tampon.ajouter("\n".join(f"ligne {lot}-{i}" for i in range(200)))
+            debut = time.monotonic()
+            f.tampon.vider()
+            app.processEvents()
+            pire = max(pire, time.monotonic() - debut)
+        self.assertLess(pire, GEL_MAX)
+        self.assertLess(f.log_text.document().blockCount(),
+                        kd.MAX_LIGNES_JOURNAL * 1.2 + 1)
+        self.assertTrue(f.log_text.toPlainText().endswith("ligne 59-199"))
+        f.close()
+
+    def test_arret_force_ne_tue_pas_l_operation_suivante(self):
+        for classe in (kd.KClonageWindow, kd.KRecuperationWindow):
+            f = classe()
+            ancien, nouveau = QProcess(f), QProcess(f)
+            nouveau.start("sleep", ["5"])
+            nouveau.waitForStarted()
+            f.process = nouveau
+            f.forcer_arret(ancien)
+            self.assertEqual(nouveau.state(), QProcess.Running)
+            f.forcer_arret(nouveau)
+            self.assertTrue(nouveau.waitForFinished(2000))
+            f.process = None
+            f.close()
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)

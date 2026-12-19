@@ -20,6 +20,7 @@ import sys
 import re
 import ast
 import contextlib
+import errno
 import subprocess
 import json
 import os
@@ -29,10 +30,12 @@ import shutil
 import glob
 import getpass
 import hashlib
+import mmap
 import tempfile
 import traceback
 import pwd
 import time
+import queue
 from datetime import datetime
 from html import escape
 from PyQt5.QtWidgets import (
@@ -42,12 +45,192 @@ from PyQt5.QtWidgets import (
     QProgressBar, QTableWidget, QTableWidgetItem, QHeaderView,
     QAbstractItemView, QScrollArea, QFrame, QCheckBox, QTextBrowser
 )
-from PyQt5.QtCore import Qt, QTimer, QProcess, QPoint
+from PyQt5.QtCore import (Qt, QTimer, QProcess, QPoint, QObject, QThread,
+                          QEvent, QEventLoop)
 from PyQt5.QtGui import (QColor, QBrush, QIcon, QPixmap, QPainter, QPen,
-                         QFont, QPainterPath)
+                         QFont, QPainterPath, QTextCursor)
 
 NOM_APPLICATION = "KareDiag"
-VERSION_APPLICATION = "8.7.3"
+VERSION_APPLICATION = "8.8.0"
+
+
+# ============================================================
+# KareDiag - Travaux en arrière-plan
+# Une commande longue lancée dans le fil de l'interface fige la fenêtre :
+# elle est exécutée dans un fil séparé pendant que Qt continue de vivre.
+# Règle absolue : aucun objet graphique n'est touché depuis un autre fil.
+# ============================================================
+class FilDeFond(QThread):
+    """Exécute une fonction sans interface dans un fil séparé."""
+
+    actifs = set()  # un QThread détruit pendant son exécution fait planter Qt
+
+    def __init__(self, fonction):
+        super().__init__()
+        self.fonction = fonction
+        self.resultat = None
+        self.erreur = None
+        self.finished.connect(self.oublier)
+        FilDeFond.actifs.add(self)
+
+    def run(self):
+        try:
+            self.resultat = self.fonction()
+        except BaseException as e:  # relancée dans le fil de l'interface
+            self.erreur = e
+
+    def oublier(self):
+        self.wait()  # « finished » est émis juste avant la vraie fin du fil
+        FilDeFond.actifs.discard(self)
+
+    @classmethod
+    def attendre_tous(cls):
+        """À la fermeture de KareDiag : laisse finir les mesures en cours."""
+        for fil in list(cls.actifs):
+            fil.wait(12000)
+
+
+class FiltreEntrees(QObject):
+    """Ignore clics, touches et fermeture pendant une opération à ne pas
+    interrompre (formatage...). La fenêtre reste dessinée et déplaçable.
+    Une boîte de dialogue ouverte entre-temps reste utilisable."""
+
+    BLOQUES = frozenset((
+        QEvent.MouseButtonPress, QEvent.MouseButtonRelease,
+        QEvent.MouseButtonDblClick, QEvent.KeyPress, QEvent.KeyRelease,
+        QEvent.Shortcut, QEvent.ShortcutOverride, QEvent.Wheel,
+        QEvent.ContextMenu, QEvent.TouchBegin, QEvent.TouchEnd, QEvent.Close,
+    ))
+
+    def __init__(self):
+        super().__init__()
+        self.modale = QApplication.activeModalWidget()
+
+    def eventFilter(self, objet, evenement):
+        if (evenement.type() in self.BLOQUES
+                and QApplication.activeModalWidget() is self.modale):
+            evenement.ignore()
+            return True
+        return False
+
+
+def en_arriere_plan(fonction, *args, log_fn=None, bloquer=True, **kwargs):
+    """Exécute fonction(*args) dans un fil séparé et renvoie son résultat.
+
+    L'appelant attend, mais l'interface reste vivante. Avec bloquer=True
+    (par défaut), les clics et la fermeture sont ignorés pendant l'attente.
+    log_fn, si fourni, est transmis à la fonction par une file : les
+    messages sont affichés depuis le fil de l'interface.
+    """
+    app = QApplication.instance()
+    if app is None or QThread.currentThread() != app.thread():
+        if log_fn is not None:
+            kwargs["log_fn"] = log_fn
+        return fonction(*args, **kwargs)
+
+    messages = queue.SimpleQueue()
+
+    def vider_messages():
+        while not messages.empty():
+            log_fn(messages.get())
+
+    if log_fn is not None:
+        kwargs["log_fn"] = messages.put
+    fil = FilDeFond(lambda: fonction(*args, **kwargs))
+    boucle = QEventLoop()
+    fil.finished.connect(boucle.quit)
+    releve = QTimer()
+    if log_fn is not None:
+        releve.timeout.connect(vider_messages)
+        releve.start(100)
+    filtre = None
+    if bloquer:
+        filtre = FiltreEntrees()
+        app.installEventFilter(filtre)
+        QApplication.setOverrideCursor(Qt.BusyCursor)
+    try:
+        fil.start()
+        boucle.exec_()
+        fil.wait()
+    finally:
+        releve.stop()
+        if filtre is not None:
+            app.removeEventFilter(filtre)
+            QApplication.restoreOverrideCursor()
+    if log_fn is not None:
+        vider_messages()
+    if fil.erreur is not None:
+        raise fil.erreur
+    return fil.resultat
+
+
+def executer_commande(*args, **kwargs):
+    """subprocess.run sans figer la fenêtre (mêmes paramètres et résultat)."""
+    return en_arriere_plan(subprocess.run, *args, **kwargs)
+
+
+def priorite_basse():
+    """Préfixe des travaux lourds : processeur et disque sont cédés en
+    priorité au bureau (souris, clavier, navigateur...)."""
+    prefixe = []
+    if shutil.which("nice"):
+        prefixe += ["nice", "-n", "19"]
+    if shutil.which("ionice"):
+        prefixe += ["ionice", "-c", "3"]
+    return prefixe
+
+
+MAX_LIGNES_JOURNAL = 5000
+MAX_LIGNES_PAR_AFFICHAGE = 200
+
+
+def limiter_lignes(lignes, maximum=MAX_LIGNES_PAR_AFFICHAGE):
+    """Garde les dernières lignes d'un lot, en signalant celles omises."""
+    if len(lignes) <= maximum:
+        return list(lignes)
+    omises = len(lignes) - maximum
+    return [f"... ({omises} lignes omises)"] + list(lignes[-maximum:])
+
+
+def elaguer_journal(zone_texte):
+    """Retire d'un seul coup les plus vieilles lignes d'un journal trop long.
+
+    setMaximumBlockCount ferait la même chose ligne par ligne, mais coûte
+    environ 3 ms par ajout sur 5000 lignes : il ralentirait l'affichage.
+    """
+    trop = zone_texte.document().blockCount() - MAX_LIGNES_JOURNAL
+    if trop < MAX_LIGNES_JOURNAL // 5:
+        return
+    curseur = QTextCursor(zone_texte.document())
+    curseur.movePosition(QTextCursor.NextBlock, QTextCursor.KeepAnchor, trop)
+    curseur.removeSelectedText()
+
+
+class TamponJournal(QObject):
+    """Regroupe les lignes d'un outil bavard (PhotoRec, ddrescue) et les
+    affiche au plus trois fois par seconde."""
+
+    def __init__(self, parent, log_fn):
+        super().__init__(parent)
+        self.fenetre = parent
+        self.log_fn = log_fn
+        self.lignes = []
+        self.minuteur = QTimer(self)
+        self.minuteur.setSingleShot(True)
+        self.minuteur.timeout.connect(self.vider)
+
+    def ajouter(self, texte):
+        self.lignes += [ligne.strip() for ligne in re.split(r"[\r\n\b]+", texte)
+                        if ligne.strip()]
+        if self.lignes and not self.minuteur.isActive():
+            self.minuteur.start(330)
+
+    def vider(self):
+        self.minuteur.stop()
+        lignes, self.lignes = self.lignes, []
+        for ligne in limiter_lignes(lignes):
+            self.log_fn(ligne)
+        elaguer_journal(self.fenetre.log_text)
 
 
 # ============================================================
@@ -397,7 +580,7 @@ class KPVWindow(QDialog):
 
     def run_cmd(self, command, timeout=15):
         try:
-            result = subprocess.run(command, capture_output=True, text=True, timeout=timeout)
+            result = executer_commande(command, capture_output=True, text=True, timeout=timeout)
             return {"success": result.returncode == 0,
                     "output": result.stdout.strip() or result.stderr.strip()}
         except Exception as e:
@@ -590,7 +773,7 @@ class KMAJWindow(QDialog):
 
     def run_cmd(self, commande, timeout=300):
         try:
-            res = subprocess.run(commande, capture_output=True, text=True, timeout=timeout)
+            res = executer_commande(commande, capture_output=True, text=True, timeout=timeout)
             return res.returncode == 0, ((res.stdout or "") + (res.stderr or ""))
         except FileNotFoundError:
             return False, f"Commande introuvable : {commande[0]}"
@@ -906,6 +1089,7 @@ class KJournalWindow(DialogueAvecNettoyage):
         lignes, self.tampon = self.tampon.rsplit("\n", 1)
         for ligne in lignes.splitlines():
             self.ajouter_ligne(ligne)
+        elaguer_journal(self.log_text)
 
     def ajouter_ligne(self, ligne):
         filtre = self.ed_filtre.text().strip().lower()
@@ -1117,7 +1301,7 @@ class KAlertesWindow(QDialog):
 
     def run_cmd(self, commande, timeout=120):
         try:
-            res = subprocess.run(commande, capture_output=True, text=True, timeout=timeout)
+            res = executer_commande(commande, capture_output=True, text=True, timeout=timeout)
             return res.returncode == 0, ((res.stdout or "") + (res.stderr or ""))
         except FileNotFoundError:
             return False, f"Commande introuvable : {commande[0]}"
@@ -1884,6 +2068,7 @@ class KCapteursWindow(DialogueAvecNettoyage):
         """)
         layout.addWidget(self.table_capteurs)
 
+        self.fil_capteurs = None
         self.timer_capteurs = QTimer(self)
         self.timer_capteurs.timeout.connect(self.maj_capteurs)
         self.combo_capteurs_intervalle.currentIndexChanged.connect(self.changer_intervalle_capteurs)
@@ -1906,6 +2091,18 @@ class KCapteursWindow(DialogueAvecNettoyage):
             self.timer_capteurs.start(self.intervalle_capteurs_ms())
             self.maj_capteurs()
 
+    @staticmethod
+    def mesurer_capteurs():
+        """Lectures matérielles (nvidia-smi et sensors peuvent prendre
+        plusieurs secondes) : exécuté dans un fil séparé."""
+        capteurs = mesures_hwmon()
+        types_lus = {c["type"] for c in capteurs}
+        manquants = {"Ventilateur", "Tension"} - types_lus
+        if manquants:
+            capteurs += [c for c in capteurs_depuis_sensors()
+                         if c["type"] in manquants]
+        return frequences_cpu(), mesures_nvidia(), capteurs
+
     def temps_cpu(self):
         """(inactif, total) depuis /proc/stat, ou None si indisponible."""
         try:
@@ -1917,9 +2114,25 @@ class KCapteursWindow(DialogueAvecNettoyage):
         return inactif, sum(valeurs)
 
     def maj_capteurs(self):
+        if self.fil_capteurs is not None:
+            return  # mesure précédente pas encore finie : on saute ce tour
+        self.fil_capteurs = FilDeFond(self.mesurer_capteurs)
+        self.fil_capteurs.finished.connect(self.mesure_terminee)
+        self.fil_capteurs.start()
+
+    def mesure_terminee(self):
+        fil, self.fil_capteurs = self.fil_capteurs, None
+        if fil is None or not self.timer_capteurs.isActive():
+            return  # surveillance arrêtée entre-temps
+        if fil.erreur is not None:
+            self.lbl_capteurs_etat.setText(f"Mesure impossible : {fil.erreur}")
+            return
+        self.afficher_capteurs(*fil.resultat)
+
+    def afficher_capteurs(self, frequences, capteurs_gpu, capteurs):
         lignes = []
 
-        for i, mhz in enumerate(frequences_cpu()):
+        for i, mhz in enumerate(frequences):
             lignes.append((f"CPU cœur {i}", "Fréquence", f"{mhz:.0f}", "MHz", "—", "—"))
 
         temps = self.temps_cpu()
@@ -1929,19 +2142,10 @@ class KCapteursWindow(DialogueAvecNettoyage):
             allocation = total - total_avant
             if allocation > 0:
                 charge = 100.0 * (1.0 - (inactif - idle_avant) / allocation)
-                etat_charge = "À surveiller" if charge >= 90 else ("ALERTE" if charge >= 99.5 else "OK")
+                etat_charge = "ALERTE" if charge >= 99.5 else ("À surveiller" if charge >= 90 else "OK")
                 lignes.append(("Charge CPU (tous cœurs)", "Charge",
                                f"{charge:.0f}", "%", "—", etat_charge))
         self.cpu_temps_precedent = temps
-
-        capteurs_gpu = mesures_nvidia()
-        capteurs = mesures_hwmon()
-        types_lus = {c["type"] for c in capteurs}
-        repli = capteurs_depuis_sensors()
-        if "Ventilateur" not in types_lus:
-            capteurs += [c for c in repli if c["type"] == "Ventilateur"]
-        if "Tension" not in types_lus:
-            capteurs += [c for c in repli if c["type"] == "Tension"]
 
         conseils = []
         if not any(c["type"] == "Ventilateur" for c in capteurs):
@@ -1967,7 +2171,7 @@ class KCapteursWindow(DialogueAvecNettoyage):
                 self.table_capteurs.setItem(r, c, item)
 
         texte_etat = (f"Dernière mesure : {datetime.now().strftime('%H:%M:%S')} — "
-                      f"{len(frequences_cpu())} cœur(s) CPU, {len(capteurs)} capteur(s) de la carte mère"
+                      f"{len(frequences)} cœur(s) CPU, {len(capteurs)} capteur(s) de la carte mère"
                       + (f", {len(capteurs_gpu)} mesure(s) GPU NVIDIA." if capteurs_gpu else "."))
         if conseils:
             texte_etat += "  [i] " + ". ".join(conseils) + "."
@@ -2930,6 +3134,50 @@ def supprimer_journal_clonage(journal):
     return None
 
 
+# Écriture directe (O_DIRECT) : sans elle, ddrescue remplit la mémoire vive
+# de données en attente d'écriture, et tout le PC (souris et clavier compris)
+# se bloque le temps que le disque lent les absorbe. Les écritures directes
+# n'étant pas regroupées par le noyau, on copie par blocs de 256 Kio
+# (512 secteurs) au lieu de 64.
+OPTIONS_DDRESCUE_DIRECT = ["--odirect", "--cluster-size=512"]
+
+
+def ecriture_directe_possible(destination, est_fichier):
+    """La destination accepte-t-elle des écritures directes de 512 octets
+    (taille de secteur de ddrescue) ? Refusé par certains systèmes de
+    fichiers et par les disques à secteurs logiques de 4096 octets."""
+    if not est_fichier:
+        nom = os.path.basename(os.path.realpath(destination))
+        base = os.path.join("/sys/class/block", nom)
+        for chemin in (os.path.join(base, "queue/logical_block_size"),
+                       os.path.join(os.path.dirname(os.path.realpath(base)),
+                                    "queue/logical_block_size")):
+            try:
+                with open(chemin, encoding="ascii") as f:
+                    return int(f.read()) == 512
+            except (OSError, ValueError):
+                continue
+        return False
+    essai = None
+    try:
+        fd, essai = tempfile.mkstemp(prefix=".karediag_essai_",
+                                     dir=os.path.dirname(destination) or ".")
+        os.close(fd)
+        fd = os.open(essai, os.O_WRONLY | os.O_DIRECT)
+        try:
+            with mmap.mmap(-1, mmap.PAGESIZE) as tampon:
+                with memoryview(tampon) as vue, vue[:512] as secteur:
+                    return os.write(fd, secteur) == 512
+        finally:
+            os.close(fd)
+    except OSError:
+        return False
+    finally:
+        if essai:
+            with contextlib.suppress(OSError):
+                os.remove(essai)
+
+
 # Effacement des signatures d'un disque : d'abord celles des partitions
 # (tant que leurs fichiers /dev/xxxN existent encore), puis celles du disque
 # lui-même (table de partitions). Le code de retour est 0 seulement si
@@ -2984,6 +3232,22 @@ udevadm settle
 
 
 TAILLE_BLOC_COPIE = 4 * 1024 * 1024
+# Au-delà, on attend que le disque ait réellement écrit : sinon la mémoire
+# se remplit de données en attente et tout le PC ralentit.
+OCTETS_AVANT_ECRITURE_REELLE = 32 * 1024 * 1024
+
+
+def ecrire_reellement(fichier):
+    """Force l'écriture sur le disque puis libère la mémoire cache."""
+    fichier.flush()
+    try:
+        os.fdatasync(fichier.fileno())
+        os.posix_fadvise(fichier.fileno(), 0, 0, os.POSIX_FADV_DONTNEED)
+    except OSError as e:
+        # Fonction absente de certains systèmes de fichiers : sans gravité.
+        # Une vraie erreur (disque plein, panne) est transmise.
+        if e.errno not in (errno.EINVAL, errno.ENOSYS, errno.EOPNOTSUPP):
+            raise
 
 
 def copier_fichier_par_blocs(source, cible, doit_arreter=None, apres_bloc=None,
@@ -2997,17 +3261,24 @@ def copier_fichier_par_blocs(source, cible, doit_arreter=None, apres_bloc=None,
     sont propagées à l'appelant.
     """
     interrompu = False
+    en_attente = 0
     with open(source, "rb") as src, open(cible, "xb") as dst:
         while True:
             bloc = src.read(taille_bloc)
             if not bloc:
                 break
             dst.write(bloc)
+            en_attente += len(bloc)
+            if en_attente >= OCTETS_AVANT_ECRITURE_REELLE:
+                ecrire_reellement(dst)
+                en_attente = 0
             if apres_bloc:
                 apres_bloc()
             if doit_arreter and doit_arreter():
                 interrompu = True
                 break
+        if not interrompu and en_attente >= 1024 * 1024:
+            ecrire_reellement(dst)
     if interrompu:
         try:
             os.remove(cible)
@@ -3333,6 +3604,68 @@ def planifier_copies(resultats, racine, destination, garder_arbo):
     return copies, introuvables
 
 
+def mesurer_fichiers(chemins):
+    """[(chemin, taille)] des fichiers accessibles, et nombre d'inaccessibles."""
+    resultats = []
+    inaccessibles = 0
+    for chemin in chemins:
+        if not chemin:
+            continue
+        try:
+            resultats.append((chemin, os.stat(chemin).st_size))
+        except OSError:
+            inaccessibles += 1
+    return resultats, inaccessibles
+
+
+def copier_fichiers(copies, doit_arreter, avancement, log_fn):
+    """Copie [(source, cible, taille)] en sautant les fichiers illisibles.
+
+    Conçue pour un fil séparé : ne touche à aucun objet graphique. Tient à
+    jour avancement = [fichiers traités, octets copiés]. Renvoie (nombre
+    copié, octets copiés, erreurs, chemins à rendre à l'utilisateur).
+    """
+    copies_ok = 0
+    octets_ok = 0
+    erreurs = []
+    a_rendre = []
+    total = len(copies)
+    for i, (source, cible, taille) in enumerate(copies, 1):
+        if doit_arreter():
+            log_fn(f"Sauvetage interrompu à la demande ({i - 1}/{total} fichiers traités).")
+            break
+        cible_finale = None
+        try:
+            dossier_cible = os.path.dirname(cible)
+            if dossier_cible and not os.path.isdir(dossier_cible):
+                os.makedirs(dossier_cible, exist_ok=True)
+                a_rendre.append(dossier_cible)
+            cible_finale = nom_destination_unique(cible)
+            if not copier_fichier_par_blocs(source, cible_finale,
+                                            doit_arreter=doit_arreter):
+                # Fichier incomplet déjà supprimé : on s'arrête là.
+                log_fn(f"Sauvetage interrompu à la demande "
+                       f"({i - 1}/{total} fichiers traités en entier).")
+                break
+            a_rendre.append(cible_finale)
+            copies_ok += 1
+            octets_ok += taille
+        except Exception as e:
+            erreurs.append(f"{source} — {e}")
+            # Une copie interrompue laisse un fichier tronqué qui
+            # ressemble à un fichier valide : on le supprime. Son nom
+            # a été choisi inexistant (nom_destination_unique), donc
+            # ce n'est jamais un fichier préexistant de l'utilisateur.
+            if cible_finale and os.path.isfile(cible_finale):
+                with contextlib.suppress(OSError):
+                    os.remove(cible_finale)
+            if len(erreurs) <= 50:
+                log_fn(f"⚠ ILLISIBLE, sauté : {source}")
+        avancement[0] = i
+        avancement[1] = octets_ok
+    return copies_ok, octets_ok, erreurs, a_rendre
+
+
 # Contenus d'un disque entier qui ne sont PAS un système de fichiers
 # montable : volumes chiffrés, grappes RAID/LVM, swap, ZFS...
 FSTYPES_NON_MONTABLES = {
@@ -3590,19 +3923,21 @@ class KAuditWindow(QDialog):
         self.lbl_verdict.setStyleSheet("font-weight: bold; color: #e5c07b;")
         QApplication.processEvents()
         try:
-            hw = {
-                "bios": audit_secure_boot(),
-                "smart_status": audit_smart_status(self.disque_courant),
-                "partitions": audit_partitions(),
-                "ram": audit_ram(),
-            }
-            sw = {
-                "failed_services": audit_failed_services(),
-                "firewall": audit_firewall(),
-                "ssh": audit_ssh_root_login(),
-                "uid_zero": audit_uid_zero(),
-                "ports": audit_ports(),
-            }
+            def collecter():
+                return ({
+                    "bios": audit_secure_boot(),
+                    "smart_status": audit_smart_status(self.disque_courant),
+                    "partitions": audit_partitions(),
+                    "ram": audit_ram(),
+                }, {
+                    "failed_services": audit_failed_services(),
+                    "firewall": audit_firewall(),
+                    "ssh": audit_ssh_root_login(),
+                    "uid_zero": audit_uid_zero(),
+                    "ports": audit_ports(),
+                })
+
+            hw, sw = en_arriere_plan(collecter)
             resultat = audit_analyser(hw, sw)
             resultat["hw"] = hw
             resultat["sw"] = sw
@@ -4232,6 +4567,7 @@ class KOutilsDisquesWindow(DialogueAvecNettoyage):
         self.setWindowTitle("KareDiag - Outils disques avancés (Zone 5)")
         self.resize(860, 760)
         self.setMinimumSize(780, 660)
+        self.tampon = TamponJournal(self, self.log)
         self.process = None
         self.disque_courant = disque_courant
         self.fin_callback = None
@@ -4469,7 +4805,7 @@ class KOutilsDisquesWindow(DialogueAvecNettoyage):
             return False
         fstype = self.fstype_cible(cible)
         if fstype == "swap":
-            r = subprocess.run(
+            r = executer_commande(
                 prefixe_privilege() + ["swapoff", cible], capture_output=True, text=True
             )
             if r.returncode == 0:
@@ -4477,7 +4813,7 @@ class KOutilsDisquesWindow(DialogueAvecNettoyage):
             else:
                 self.log("swapoff a échoué : " + (r.stderr.strip() or "erreur inconnue"))
         else:
-            erreurs = demonter_chemin(cible, log_fn=self.log)
+            erreurs = en_arriere_plan(demonter_chemin, cible, log_fn=self.log)
             if erreurs:
                 QMessageBox.critical(
                     self, "Démontage impossible",
@@ -4542,7 +4878,7 @@ class KOutilsDisquesWindow(DialogueAvecNettoyage):
                 f"Type « {fstype or 'inconnu'} » non géré par l'assistant fsck."
             )
             return
-        self.lancer_process(args, "Vérification fs (lecture seule)")
+        self.lancer_process(args, "Vérification fs (lecture seule)", lourd=True)
 
     def reparer_fs(self):
         cible = self.exiger_cible()
@@ -4588,7 +4924,7 @@ class KOutilsDisquesWindow(DialogueAvecNettoyage):
         if reponse != QMessageBox.Yes:
             return
         self.lancer_process(
-            prefixe_privilege() + [outil] + args_rep + [cible], "Réparation fs"
+            prefixe_privilege() + [outil] + args_rep + [cible], "Réparation fs", lourd=True
         )
 
     def lancer_debit(self):
@@ -4625,10 +4961,10 @@ class KOutilsDisquesWindow(DialogueAvecNettoyage):
         )
         if reponse == QMessageBox.Yes:
             args = prefixe_privilege() + ["badblocks", "-sv", "-b", "4096", cible]
-            self.lancer_process(args, "Test de surface (badblocks)")
+            self.lancer_process(args, "Test de surface (badblocks)", lourd=True)
 
     def lancer_trim(self):
-        self.lancer_process(prefixe_privilege() + ["fstrim", "-av"], "TRIM (fstrim -a)")
+        self.lancer_process(prefixe_privilege() + ["fstrim", "-av"], "TRIM (fstrim -a)", lourd=True)
 
     def lancer_nvme(self):
         cible = self.exiger_cible()
@@ -4690,13 +5026,16 @@ class KOutilsDisquesWindow(DialogueAvecNettoyage):
             b.setEnabled(actif)
         self.btn_arreter.setEnabled(not actif)
 
-    def lancer_process(self, args, titre, fin=None):
+    def lancer_process(self, args, titre, fin=None, lourd=False):
         if self.process is not None:
             QMessageBox.warning(
                 self, "Opération en cours",
                 "Un outil est déjà en cours d'exécution."
             )
             return
+        if lourd:
+            prefixe = prefixe_privilege()
+            args = prefixe + priorite_basse() + args[len(prefixe):]
         self.op_titre = titre
         self.fin_callback = fin
         self.t0 = datetime.now()
@@ -4716,11 +5055,8 @@ class KOutilsDisquesWindow(DialogueAvecNettoyage):
         if self.process is None:
             return
         donnees = bytes(self.process.readAllStandardOutput()).decode("utf-8", "replace")
-        self.sortie += donnees
-        for ligne in donnees.replace("\r", "\n").splitlines():
-            ligne = ligne.strip()
-            if ligne:
-                self.log(ligne)
+        self.sortie = (self.sortie + donnees)[-200000:]
+        self.tampon.ajouter(donnees)
 
     ERREURS_PROCESSUS = {
         0: "impossible de démarrer (commande introuvable ?)",
@@ -4746,6 +5082,7 @@ class KOutilsDisquesWindow(DialogueAvecNettoyage):
         except Exception:
             duree = 0
         self.duree_op = duree
+        self.tampon.vider()
         rappel = self.fin_callback
         self.fin_callback = None
         cause = self.decrire_code_retour(code)
@@ -4808,6 +5145,7 @@ class KRecuperationWindow(DialogueAvecNettoyage):
         self.setWindowTitle("KareDiag - Récupération de données (Zone 3)")
         self.resize(800, 640)
         self.setMinimumSize(700, 560)
+        self.tampon = TamponJournal(self, self.logg)
         self.process = None
         self.disque_courant = disque_courant
 
@@ -5002,7 +5340,7 @@ class KRecuperationWindow(DialogueAvecNettoyage):
         if not self.verifier_destination(cible):
             return
         prefixe_recup = os.path.join(self.txt_dest.text().strip(), "recup")
-        args = prefixe_privilege() + [
+        args = prefixe_privilege() + priorite_basse() + [
             "photorec", "/d", prefixe_recup, "/cmd", cible, "fileopt,everything,enable,search"
         ]
         self.logg("---")
@@ -5082,19 +5420,17 @@ class KRecuperationWindow(DialogueAvecNettoyage):
             return
         donnees = nettoyer_sortie_terminal(
             bytes(self.process.readAllStandardOutput()).decode("utf-8", "replace"))
-        for ligne in donnees.replace("\r", "\n").splitlines():
-            ligne = ligne.strip()
-            if ligne:
-                self.logg(ligne)
+        self.tampon.ajouter(donnees)
 
     def operation_terminee(self, nom, code, statut):
+        self.tampon.vider()
         self.process = None
         self.btn_photorec.setEnabled(True)
         self.btn_arreter.setEnabled(False)
         dest = self.txt_dest.text().strip()
         if dest:
             for dossier_recup in sorted(glob.glob(os.path.join(dest, "recup") + "*")):
-                rendre_proprietaire(dossier_recup, log_fn=self.logg)
+                en_arriere_plan(rendre_proprietaire, dossier_recup, log_fn=self.logg)
         if statut == QProcess.CrashExit:
             self.logg(f"{nom} : interrompu.")
             QMessageBox.warning(self, "Interrompu", f"{nom} a été interrompu.")
@@ -5131,10 +5467,12 @@ class KRecuperationWindow(DialogueAvecNettoyage):
             self.arret_demande = True
             self.logg("Arrêt demandé...")
             self.process.terminate()
-            QTimer.singleShot(3000, self.forcer_arret)
+            processus = self.process
+            QTimer.singleShot(3000, lambda: self.forcer_arret(processus))
 
-    def forcer_arret(self):
-        if self.process is not None and self.process.state() != QProcess.NotRunning:
+    def forcer_arret(self, processus):
+        # Une nouvelle opération a pu démarrer depuis : ne jamais la tuer.
+        if self.process is processus and processus.state() != QProcess.NotRunning:
             self.logg("PhotoRec ne répond pas : arrêt forcé.")
             self.process.kill()
 
@@ -5159,6 +5497,7 @@ class KClonageWindow(DialogueAvecNettoyage):
         self.setWindowTitle("KareDiag - Clonage (Zone 4)")
         self.resize(820, 660)
         self.setMinimumSize(740, 580)
+        self.tampon = TamponJournal(self, self.logg)
         self.process = None
         self.blocs = []
         self.disque_courant = disque_courant
@@ -5513,7 +5852,7 @@ class KClonageWindow(DialogueAvecNettoyage):
         etat = lire_etat_journal_clonage(journal)
         decision = decision_reprise(
             etat, type_dst == "fichier" and os.path.exists(dst), type_dst == "fichier")
-        empreinte_actuelle = empreinte_debut_source(src)
+        empreinte_actuelle = en_arriere_plan(empreinte_debut_source, src)
         reprise = False
         if decision == "reprise_possible":
             changee = source_modifiee(lire_empreinte_clonage(journal), empreinte_actuelle)
@@ -5581,7 +5920,7 @@ class KClonageWindow(DialogueAvecNettoyage):
             # Démontage seulement maintenant : après la confirmation et les
             # questions de reprise, pour qu'un « Annuler » ne laisse rien
             # de modifié sur la destination.
-            erreurs = demonter_destination(dst, log_fn=self.logg)
+            erreurs = en_arriere_plan(demonter_destination, dst, log_fn=self.logg)
             if erreurs:
                 QMessageBox.critical(
                     self, "Opération interdite",
@@ -5589,9 +5928,14 @@ class KClonageWindow(DialogueAvecNettoyage):
                     + "\n\nClonage annulé."
                 )
                 return
-        args = prefixe_privilege() + ["ddrescue"]
+        args = prefixe_privilege() + priorite_basse() + ["ddrescue"]
         if type_dst != "fichier":
             args.append("-f")
+        if en_arriere_plan(ecriture_directe_possible, dst, type_dst == "fichier"):
+            args += OPTIONS_DDRESCUE_DIRECT
+        else:
+            self.logg("[i] Écriture directe non disponible sur cette destination : "
+                      "le PC peut être moins réactif pendant le clonage.")
         args += [src, dst, journal]
         self.logg("---")
         self.logg("Commande : " + " ".join(args))
@@ -5610,6 +5954,7 @@ class KClonageWindow(DialogueAvecNettoyage):
         self.logg("Clonage en cours (progression affichée ci-dessous)...")
 
     def clonage_termine(self, code, statut, journal, chemin_image=None):
+        self.tampon.vider()
         self.process = None
         self.btn_lancer.setEnabled(True)
         self.btn_arreter.setEnabled(False)
@@ -5650,10 +5995,7 @@ class KClonageWindow(DialogueAvecNettoyage):
             return
         donnees = nettoyer_sortie_terminal(
             bytes(self.process.readAllStandardOutput()).decode("utf-8", "replace"))
-        for ligne in donnees.replace("\r", "\n").splitlines():
-            ligne = ligne.strip()
-            if ligne:
-                self.logg(ligne)
+        self.tampon.ajouter(donnees)
 
     def erreur_processus(self, erreur):
         if erreur == QProcess.Crashed and getattr(self, "arret_demande", False):
@@ -5687,10 +6029,12 @@ class KClonageWindow(DialogueAvecNettoyage):
                 "Arrêt demandé : ddrescue termine d'écrire son journal "
                 f"(jusqu'à {DELAI_ARRET_DDRESCUE_MS // 1000} s), patientez...")
             self.process.terminate()
-            QTimer.singleShot(DELAI_ARRET_DDRESCUE_MS, self.forcer_arret)
+            processus = self.process
+            QTimer.singleShot(DELAI_ARRET_DDRESCUE_MS, lambda: self.forcer_arret(processus))
 
-    def forcer_arret(self):
-        if self.process is not None and self.process.state() != QProcess.NotRunning:
+    def forcer_arret(self, processus):
+        # Une nouvelle opération a pu démarrer depuis : ne jamais la tuer.
+        if self.process is processus and processus.state() != QProcess.NotRunning:
             self.logg("ddrescue ne répond pas : arrêt forcé (le journal permet la reprise).")
             self.process.kill()
 
@@ -5723,7 +6067,7 @@ class KClonageWindow(DialogueAvecNettoyage):
         self.mode_empreinte = "verification" if chemin_reference else "calcul"
         self.chemin_empreinte = chemin
         self.chemin_reference = chemin_reference
-        args = prefixe_privilege() + ["sha256sum", chemin]
+        args = prefixe_privilege() + priorite_basse() + ["sha256sum", chemin]
         self.process_empreinte = QProcess(self)
         self.process_empreinte.setProcessChannelMode(QProcess.MergedChannels)
         self.process_empreinte.finished.connect(self.empreinte_terminee)
@@ -6042,7 +6386,7 @@ class KSauvetageWindow(DialogueAvecNettoyage):
             if self.chk_lecture_seule.isChecked():
                 self.logg(f"{dev} déjà monté sur {point_existant} : re-montage en lecture seule...")
                 QApplication.processEvents()
-                r = subprocess.run(
+                r = executer_commande(
                     prefixe_privilege() + ["mount", "-o", "remount,ro", point_existant],
                     capture_output=True, text=True
                 )
@@ -6070,7 +6414,7 @@ class KSauvetageWindow(DialogueAvecNettoyage):
             return
         self.logg(f"Montage de {dev} en lecture seule sur {POINT_MONTAGE_SAUVETAGE}...")
         QApplication.processEvents()
-        r_mkdir = subprocess.run(
+        r_mkdir = executer_commande(
             prefixe_privilege() + ["mkdir", "-p", POINT_MONTAGE_SAUVETAGE],
             capture_output=True, text=True
         )
@@ -6080,12 +6424,12 @@ class KSauvetageWindow(DialogueAvecNettoyage):
             return
         # Verrou au niveau du noyau : plus aucune écriture possible sur ce
         # périphérique tant que KareDiag ne le relâche pas (démontage).
-        r_get = subprocess.run(
+        r_get = executer_commande(
             prefixe_privilege() + ["blockdev", "--getro", dev],
             capture_output=True, text=True
         )
         if r_get.returncode == 0 and r_get.stdout.strip() == "0":
-            r_set = subprocess.run(
+            r_set = executer_commande(
                 prefixe_privilege() + ["blockdev", "--setro", dev],
                 capture_output=True, text=True
             )
@@ -6095,7 +6439,7 @@ class KSauvetageWindow(DialogueAvecNettoyage):
             else:
                 self.logg("blockdev --setro impossible : " + r_set.stderr.strip())
         options = options_montage_lecture_seule(fstype_de(dev))
-        r_mount = subprocess.run(
+        r_mount = executer_commande(
             prefixe_privilege() + ["mount", "-o", options, dev, POINT_MONTAGE_SAUVETAGE],
             capture_output=True, text=True
         )
@@ -6119,7 +6463,7 @@ class KSauvetageWindow(DialogueAvecNettoyage):
         """Rend le périphérique inscriptible s'il a été verrouillé par KareDiag."""
         if not self.dev_mis_en_ro:
             return
-        r = subprocess.run(
+        r = executer_commande(
             prefixe_privilege() + ["blockdev", "--setrw", self.dev_mis_en_ro],
             capture_output=True, text=True
         )
@@ -6132,13 +6476,13 @@ class KSauvetageWindow(DialogueAvecNettoyage):
     def demonter(self):
         dev = self.source_selectionnee()
         if self.point_montage_karediag:
-            r = subprocess.run(
+            r = executer_commande(
                 prefixe_privilege() + ["umount", self.point_montage_karediag],
                 capture_output=True, text=True
             )
             if r.returncode == 0:
                 self.logg(f"{self.point_montage_karediag} démonté.")
-                subprocess.run(prefixe_privilege() + ["rmdir", self.point_montage_karediag],
+                executer_commande(prefixe_privilege() + ["rmdir", self.point_montage_karediag],
                                capture_output=True, text=True)
                 self.liberer_verrou_lecture_seule()
                 self.lbl_montage.setText("")
@@ -6224,6 +6568,7 @@ class KSauvetageWindow(DialogueAvecNettoyage):
         self.process_recherche.finished.connect(
             lambda code, statut: self.recherche_terminee(code, statut))
         self.process_recherche.errorOccurred.connect(self.erreur_recherche)
+        args = priorite_basse() + args
         self.process_recherche.start(args[0], args[1:])
         self.btn_rechercher.setEnabled(False)
         self.btn_arreter.setEnabled(True)
@@ -6250,18 +6595,7 @@ class KSauvetageWindow(DialogueAvecNettoyage):
             self.lbl_progression.setText("Recherche interrompue.")
             self.logg("Recherche interrompue.")
             return
-        self.resultats = []
-        ignores = 0
-        for ligne in lignes:
-            chemin = ligne.rstrip("\n")
-            if not chemin:
-                continue
-            try:
-                taille = os.stat(chemin).st_size
-            except OSError:
-                ignores += 1
-                continue
-            self.resultats.append((chemin, taille))
+        self.resultats, ignores = en_arriere_plan(mesurer_fichiers, lignes)
         total = sum(t for _, t in self.resultats)
         self.logg(f"{len(self.resultats)} fichier(s) trouvé(s) — {taille_humaine(total)} au total"
                   + (f" ({ignores} déjà inaccessibles)" if ignores else ""))
@@ -6307,8 +6641,8 @@ class KSauvetageWindow(DialogueAvecNettoyage):
                 "La destination se trouve SUR le disque que vous voulez sauver !\n"
                 "Choisissez un dossier sur un AUTRE disque (annexe).")
             return
-        copies, introuvables = planifier_copies(
-            [c for c, _ in self.resultats], racine, dest, self.chk_arbo.isChecked())
+        copies, introuvables = en_arriere_plan(
+            planifier_copies, [c for c, _ in self.resultats], racine, dest, self.chk_arbo.isChecked())
         total_octets = sum(t for _, _, t in copies)
         try:
             libre = shutil.disk_usage(dest).free
@@ -6326,61 +6660,36 @@ class KSauvetageWindow(DialogueAvecNettoyage):
         self.logg("---")
         self.logg(f"Sauvetage de {len(copies)} fichier(s) ({taille_humaine(total_octets)}) vers {dest}")
         QApplication.processEvents()
-        copies_ok = 0
-        octets_ok = 0
-        erreurs = []
-        a_rendre = []
         self.arret = False
         self.btn_sauver.setEnabled(False)
         self.btn_rechercher.setEnabled(False)
         self.btn_arreter.setEnabled(True)
         total = len(copies)
-        for i, (source, cible, taille) in enumerate(copies, 1):
-            if self.arret:
-                self.logg(f"Sauvetage interrompu à la demande ({i - 1}/{total} fichiers traités).")
-                break
-            cible_finale = None
-            try:
-                dossier_cible = os.path.dirname(cible)
-                if dossier_cible and not os.path.isdir(dossier_cible):
-                    os.makedirs(dossier_cible, exist_ok=True)
-                    a_rendre.append(dossier_cible)
-                cible_finale = nom_destination_unique(cible)
-                complet = copier_fichier_par_blocs(
-                    source, cible_finale,
-                    doit_arreter=lambda: self.arret,
-                    apres_bloc=QApplication.processEvents)
-                if not complet:
-                    # Arrêt demandé en cours de copie : fichier incomplet
-                    # déjà supprimé, on s'arrête là.
-                    self.logg(f"Sauvetage interrompu à la demande "
-                              f"({i - 1}/{total} fichiers copiés en entier).")
-                    break
-                a_rendre.append(cible_finale)
-                copies_ok += 1
-                octets_ok += taille
-            except Exception as e:
-                erreurs.append(f"{source} — {e}")
-                # Une copie interrompue laisse un fichier tronqué qui
-                # ressemble à un fichier valide : on le supprime. Son nom
-                # a été choisi inexistant (nom_destination_unique), donc
-                # ce n'est jamais un fichier préexistant de l'utilisateur.
-                if cible_finale and os.path.isfile(cible_finale):
-                    try:
-                        os.remove(cible_finale)
-                    except OSError:
-                        pass
-                if len(erreurs) <= 50:
-                    self.logg(f"⚠ ILLISIBLE, sauté : {source}")
-            if i % 5 == 0 or i == total:
+        avancement = [0, 0]  # fichiers traités, octets copiés (écrit par le fil)
+
+        def afficher_avancement():
+            if not self.arret:
                 self.lbl_progression.setText(
-                    f"Copié {i}/{total} fichiers — {taille_humaine(octets_ok)} / {taille_humaine(total_octets)}")
-                QApplication.processEvents()
-        self.btn_sauver.setEnabled(True)
-        self.btn_rechercher.setEnabled(True)
-        self.btn_arreter.setEnabled(False)
+                    f"Copié {avancement[0]}/{total} fichiers — "
+                    f"{taille_humaine(avancement[1])} / {taille_humaine(total_octets)}")
+
+        rafraichir = QTimer(self)
+        rafraichir.timeout.connect(afficher_avancement)
+        rafraichir.start(300)
+        try:
+            # bloquer=False : le bouton « Arrêter » doit rester utilisable.
+            copies_ok, octets_ok, erreurs, a_rendre = en_arriere_plan(
+                copier_fichiers, copies, lambda: self.arret, avancement,
+                log_fn=self.logg, bloquer=False)
+        finally:
+            rafraichir.stop()
+            rafraichir.deleteLater()
+            self.btn_sauver.setEnabled(True)
+            self.btn_rechercher.setEnabled(True)
+            self.btn_arreter.setEnabled(False)
+        afficher_avancement()
         if a_rendre:
-            rendre_proprietaire(a_rendre, log_fn=self.logg)
+            en_arriere_plan(rendre_proprietaire, a_rendre, log_fn=self.logg)
         self.ecrire_rapport(dest, copies_ok, octets_ok, total, erreurs, introuvables)
         titre = "Sauvetage terminé ✅" if not self.arret else "Sauvetage interrompu"
         message = (f"{copies_ok}/{total} fichier(s) copié(s) ({taille_humaine(octets_ok)}).\n"
@@ -6962,7 +7271,7 @@ class KDiskApp(QMainWindow):
         # Secours uniquement : si l'app tourne en mode restreint
         # (élévation refusée au lancement).
         try:
-            res = subprocess.run(["pkexec", "true"], capture_output=True, text=True)
+            res = executer_commande(["pkexec", "true"], capture_output=True, text=True)
             if res.returncode == 0:
                 self.lbl_status.setText("Statut : Autorisation obtenue (le mot de passe peut être redemandé à chaque action)")
                 self.lbl_status.setStyleSheet("color: #98c379; font-weight: bold;")
@@ -7048,7 +7357,7 @@ class KDiskApp(QMainWindow):
 
         Renvoie la liste des erreurs (vide si tout est démonté proprement).
         """
-        return demonter_destination(disque, log_fn=self.lbl_warning_format.setText)
+        return en_arriere_plan(demonter_destination, disque, log_fn=self.lbl_warning_format.setText)
 
     # ==========================================
     # ZONE 7 : SUPPRESSION / FORMATAGE
@@ -7079,14 +7388,14 @@ class KDiskApp(QMainWindow):
             try:
                 self.lbl_warning_format.setText("Suppression en cours...")
                 QApplication.processEvents()
-                subprocess.run(["udevadm", "settle"], capture_output=True, text=True, timeout=30)
+                executer_commande(["udevadm", "settle"], capture_output=True, text=True, timeout=30)
                 cmd = prefixe_privilege() + [
                     "bash", "-c", SCRIPT_EFFACER_SIGNATURES, "kare-effacer", disque
                 ]
-                result = subprocess.run(cmd, capture_output=True, text=True)
+                result = executer_commande(cmd, capture_output=True, text=True)
                 if result.returncode == 0:
                     self.charger_disques()
-                    verif = subprocess.run(
+                    verif = executer_commande(
                         ["lsblk", "-rno", "NAME", disque], capture_output=True, text=True
                     )
                     reste = max(0, len(verif.stdout.splitlines()) - 1)
@@ -7164,8 +7473,8 @@ class KDiskApp(QMainWindow):
                     return
                 self.lbl_warning_format.setText("Formatage en cours...")
                 self.lbl_warning_format.setStyleSheet("font-weight: bold; color: #e5c07b;")
-                # Zone 14 : l'opération est bloquante (pas de chrono réel possible
-                # ici), on affiche donc un message informatif plutôt qu'un décompte.
+                # Zone 14 : durée non prévisible, on affiche donc un message
+                # informatif plutôt qu'un décompte.
                 self.timer_decompte.stop()
                 self.secondes_restantes = 0
                 self.lbl_countdown_title.setText("Formatage :")
@@ -7175,15 +7484,16 @@ class KDiskApp(QMainWindow):
                 self.lbl_countdown_val.setStyleSheet("font-weight: bold; color: #e5c07b;")
                 QApplication.processEvents()
                 script = script_formatage(reglage["type"], reglage["mkfs"])
-                result = subprocess.run(
-                    prefixe_privilege() + ["bash", "-c", script, "kare-formater", disque],
+                result = executer_commande(
+                    prefixe_privilege() + priorite_basse()
+                    + ["bash", "-c", script, "kare-formater", disque],
                     capture_output=True, text=True, timeout=1800
                 )
                 if result.returncode == 0:
                     self.charger_disques()
                     part_info = ""
                     try:
-                        verif = subprocess.run(
+                        verif = executer_commande(
                             ["lsblk", "-rno", "NAME", disque], capture_output=True, text=True
                         )
                         lignes = verif.stdout.splitlines()
@@ -7242,7 +7552,7 @@ class KDiskApp(QMainWindow):
         try:
             if action == "read":
                 cmd = prefixe_privilege() + ["smartctl", "-A", disque]
-                res = subprocess.run(cmd, capture_output=True, text=True)
+                res = executer_commande(cmd, capture_output=True, text=True)
                 if not res.stdout:
                     QMessageBox.critical(
                         self, "Erreur SMART",
@@ -7252,7 +7562,7 @@ class KDiskApp(QMainWindow):
                 self.ouvrir_fenetre_rapport(f"Lecture SMART - {disque}", res.stdout)
             elif action == "quick":
                 cmd = prefixe_privilege() + ["smartctl", "-t", "short", disque]
-                res = subprocess.run(cmd, capture_output=True, text=True)
+                res = executer_commande(cmd, capture_output=True, text=True)
                 if not res.stdout:
                     QMessageBox.critical(
                         self, "Erreur SMART",
@@ -7263,7 +7573,7 @@ class KDiskApp(QMainWindow):
                 QMessageBox.information(self, "Test SMART Rapide", f"Test lancé sur {disque}.\n{res.stdout}")
             elif action == "extended":
                 cmd = prefixe_privilege() + ["smartctl", "-t", "long", disque]
-                res = subprocess.run(cmd, capture_output=True, text=True)
+                res = executer_commande(cmd, capture_output=True, text=True)
                 if not res.stdout:
                     QMessageBox.critical(
                         self, "Erreur SMART",
@@ -7314,7 +7624,7 @@ class KDiskApp(QMainWindow):
 
         try:
             cmd = prefixe_privilege() + ["smartctl", "-a", disque]
-            res = subprocess.run(cmd, capture_output=True, text=True)
+            res = executer_commande(cmd, capture_output=True, text=True)
             brut = res.stdout
 
             if not brut:
@@ -7353,7 +7663,7 @@ class KDiskApp(QMainWindow):
             elif type_rapport == "redige":
                 titre = f"Rapport Rédigé d'Analyse - {disque}"
                 cmd_health = prefixe_privilege() + ["smartctl", "-H", disque]
-                res_health = subprocess.run(cmd_health, capture_output=True, text=True)
+                res_health = executer_commande(cmd_health, capture_output=True, text=True)
 
                 etat_sante = "Inconnu"
                 if "PASSED" in res_health.stdout:
@@ -7393,7 +7703,7 @@ Date / Contexte : Analyse système - KareDiag
 
         try:
             cmd = prefixe_privilege() + ["hdparm", "-C", disque]
-            res = subprocess.run(cmd, capture_output=True, text=True)
+            res = executer_commande(cmd, capture_output=True, text=True)
             correspondance = re.search(r"drive state is:\s*(.+)", res.stdout)
             if res.returncode != 0 or not correspondance:
                 self.txt_park_status.setText("État indisponible (SSD / NVMe / Non géré)")
@@ -7428,7 +7738,7 @@ Date / Contexte : Analyse système - KareDiag
 
         try:
             cmd = prefixe_privilege() + ["hdparm", "-S", valeur_s, disque]
-            res = subprocess.run(cmd, capture_output=True, text=True)
+            res = executer_commande(cmd, capture_output=True, text=True)
 
             if res.returncode == 0:
                 self.txt_park_status.setText(f"Réglage appliqué : {choix}")
@@ -7642,6 +7952,7 @@ if __name__ == "__main__":
         installer_lanceur_et_icone()
         window = KDiskApp()
         window.show()
+        app.aboutToQuit.connect(FilDeFond.attendre_tous)
         sys.exit(app.exec_())
     except SystemExit:
         raise
