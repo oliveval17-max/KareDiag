@@ -1,6 +1,6 @@
 # 🩺 KareDiag
 
-**KareDiag V-8.8.3** — Logiciel de maintenance, de diagnostic et de sauvetage de disques pour Linux, en un seul fichier Python (`karediag.py`), interface 100 % française à thème sombre.
+**KareDiag V-8.8.4** — Logiciel de maintenance, de diagnostic et de sauvetage de disques pour Linux, en un seul fichier Python (`karediag.py`), interface 100 % française à thème sombre.
 
 *Conception : oliveval17-max avec Mistral Vibe Code et Claude (Anthropic) — optimisé pour Debian et dérivés 🇫🇷*
 
@@ -92,7 +92,7 @@ Construisez puis installez le paquet (voir [deb/README.md](deb/README.md)) :
 
 ```bash
 ./deb/construire_deb.sh
-sudo apt install ./karediag_8.8.3_all.deb
+sudo apt install ./karediag_8.8.4_all.deb
 ```
 
 Le paquet installe tout au niveau système (`/usr/bin/karediag`, icône et lanceur partagés).
@@ -167,6 +167,8 @@ Rechargez KareDiag : la Zone 15 remonte températures, ventilateurs et tensions.
 
 **Mon clonage est très lent (environ 40 Mo/s).** C'est le plafond d'une liaison USB 2 : un seul port ou câble USB 2 suffit à ralentir toute la copie. KareDiag le signale avant de lancer le clonage. Passez les deux disques en USB 3 (port **et** câble).
 
+**Je ne retrouve pas mon disque de destination.** En Zones 3 et 17, « Choisir le disque... » affiche les disques utilisables avec leur modèle, leur numéro de série et la place libre ; le disque à sauver n'est jamais proposé. En cas de doute, « Je ne reconnais pas mon disque » le retrouve en vous le faisant débrancher puis rebrancher. Au formatage (Zone 7), donnez un nom facile à reconnaître à chaque disque.
+
 **Puis-je fermer KareDiag pendant un test SMART ?** Oui : le test se déroule dans le disque et continue tout seul. Pour l'arrêter, choisissez le disque en Zone 2 puis « Arrêter le test » en Zone 5. Plusieurs disques peuvent être testés en même temps, chacun a sa ligne en Zone 14.
 
 **Mon GPU NVIDIA n'apparaît pas.** Vérifiez `nvidia-smi` en terminal. Sans pilote NVIDIA installé, la section GPU est absente de la Zone 15 (comportement normal).
@@ -199,4 +201,4 @@ KareDiag est un logiciel libre distribué sous licence **GNU GPL v3 ou ultérieu
 
 ## ✒️ Crédits
 
-KareDiag — **oliveval17-max avec Mistral Vibe Code et Claude (Anthropic)** : KareDiag V-8.8.3 optimisé pour Debian et dérivés 🇫🇷
+KareDiag — **oliveval17-max avec Mistral Vibe Code et Claude (Anthropic)** : KareDiag V-8.8.4 optimisé pour Debian et dérivés 🇫🇷

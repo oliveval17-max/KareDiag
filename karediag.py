@@ -33,6 +33,7 @@ import hashlib
 import mmap
 import tempfile
 import traceback
+import unicodedata
 import pwd
 import time
 import queue
@@ -43,15 +44,16 @@ from PyQt5.QtWidgets import (
     QGroupBox, QLabel, QLineEdit, QPushButton, QComboBox, QMessageBox,
     QTextEdit, QDialog, QFileDialog, QStackedWidget, QSizePolicy,
     QProgressBar, QTableWidget, QTableWidgetItem, QHeaderView,
-    QAbstractItemView, QScrollArea, QFrame, QCheckBox, QTextBrowser
+    QAbstractItemView, QScrollArea, QFrame, QCheckBox, QTextBrowser,
+    QInputDialog, QListWidget, QListWidgetItem
 )
 from PyQt5.QtCore import (Qt, QTimer, QProcess, QPoint, QObject, QThread,
-                          QEvent, QEventLoop, QTranslator)
+                          QEvent, QEventLoop, QTranslator, QUrl)
 from PyQt5.QtGui import (QColor, QBrush, QIcon, QPixmap, QPainter, QPen,
                          QFont, QPainterPath, QTextCursor)
 
 NOM_APPLICATION = "KareDiag"
-VERSION_APPLICATION = "8.8.3"
+VERSION_APPLICATION = "8.8.4"
 
 
 # ============================================================
@@ -178,6 +180,18 @@ class BoutonsEnFrancais(QTranslator):
         "Cancel": "Annuler", "&Cancel": "&Annuler", "Close": "Fermer",
         "&Close": "&Fermer", "Save": "Enregistrer", "&Save": "&Enregistrer",
         "Open": "Ouvrir", "&Open": "&Ouvrir",
+        # Fenêtre de choix d'un dossier ou d'un fichier.
+        "&Choose": "&Choisir", "Look in:": "Regarder dans :",
+        "Directory:": "Dossier :", "File &name:": "&Nom du fichier :",
+        "Files of type:": "Type :", "Directories": "Dossiers",
+        "Name": "Nom", "Size": "Taille", "Date Modified": "Modifié le",
+        "Folder": "Dossier", "File Folder": "Dossier", "Computer": "Ordinateur",
+        "My Computer": "Ordinateur", "Back": "Précédent", "Forward": "Suivant",
+        "Parent Directory": "Dossier parent", "List View": "Liste",
+        "Detail View": "Détails", "Create New Folder": "Créer un dossier",
+        "New Folder": "Nouveau dossier", "&New Folder": "&Nouveau dossier",
+        "&Rename": "&Renommer", "&Delete": "&Supprimer",
+        "Show &hidden files": "Afficher les fichiers &cachés",
     }
 
     def isEmpty(self):
@@ -369,6 +383,29 @@ def dossier_cree_par_dialogue(chemin, instant_avant):
         return False
 
 
+def nom_utilisateur_original():
+    cible = uid_proprietaire_original()
+    try:
+        return pwd.getpwuid(cible[0] if cible else os.getuid()).pw_name
+    except KeyError:
+        return None
+
+
+def disques_dans_media(racines=None):
+    """Points de montage des disques branchés (/media/<nom>/..., /run/media)."""
+    if racines is None:
+        nom = nom_utilisateur_original()
+        racines = [os.path.join(r, nom) for r in ("/media", "/run/media")] if nom else []
+    points = []
+    for racine in racines:
+        try:
+            points += [os.path.join(racine, n) for n in sorted(os.listdir(racine))
+                       if os.path.ismount(os.path.join(racine, n))]
+        except OSError:
+            continue
+    return points
+
+
 def choisir_dossier(parent, titre, dossier_initial, log_fn=None):
     """Ouvre un dialogue de choix de dossier et renvoie le chemin choisi.
 
@@ -378,7 +415,16 @@ def choisir_dossier(parent, titre, dossier_initial, log_fn=None):
     sont jamais touchés.
     """
     instant_avant = time.time()
-    dossier = QFileDialog.getExistingDirectory(parent, titre, dossier_initial)
+    dialogue = QFileDialog(parent, titre, dossier_initial)
+    dialogue.setFileMode(QFileDialog.Directory)
+    dialogue.setOptions(QFileDialog.ShowDirsOnly | QFileDialog.DontUseNativeDialog)
+    # Raccourcis : dossier personnel et disques branchés, introuvables sinon
+    # depuis le dossier personnel.
+    raccourcis = [os.path.expanduser("~")] + disques_dans_media()
+    dialogue.setSidebarUrls([QUrl.fromLocalFile(c) for c in raccourcis])
+    dossier = ""
+    if dialogue.exec_() == QFileDialog.Accepted and dialogue.selectedFiles():
+        dossier = dialogue.selectedFiles()[0]
     if dossier and dossier_cree_par_dialogue(dossier, instant_avant):
         rendre_proprietaire(dossier, log_fn=log_fn)
     return dossier
@@ -3372,6 +3418,19 @@ exit $rc
 '''
 
 
+LONGUEUR_NOM_DISQUE = {"ext4": 16, "NTFS": 32, "FAT32": 11}
+
+
+def nettoyer_nom_disque(nom, format_choisi):
+    """Nom accepté par le format choisi : lettres sans accent, chiffres,
+    « _ » et « - ». Ne peut donc pas être interprété par le shell."""
+    nom = unicodedata.normalize("NFKD", nom).encode("ascii", "ignore").decode()
+    nom = re.sub(r"[^A-Za-z0-9_-]+", "_", nom.strip()).lstrip("-_")
+    if format_choisi == "FAT32":
+        nom = nom.upper()
+    return nom[:LONGUEUR_NOM_DISQUE[format_choisi]].rstrip("-_") or "KAREDIAG"
+
+
 def script_formatage(type_partition, commande_mkfs):
     """Script bash de formatage complet. Le disque est passé en argument ($1) :
     aucune citation de chemin à construire. type_partition et commande_mkfs
@@ -5313,6 +5372,481 @@ def arreter_outil_fermeture(processus, nom, log_fn=None):
         processus.waitForFinished(1000)
 
 
+# ============================================================
+# KareDiag - Choix du disque de destination (Zones 3 et 17)
+# Un débutant pense « mon gros disque noir », pas « /media/x/KAREDIAG1 » :
+# on lui montre des disques, jamais des chemins.
+# ============================================================
+FS_DESTINATION = {"ext2", "ext3", "ext4", "xfs", "btrfs", "f2fs", "ntfs",
+                  "vfat", "exfat"}
+TAILLE_MINI_DESTINATION = 1024 ** 3  # écarte les partitions EFI, récupération...
+
+
+def destinations_depuis_lsblk(donnees, disques_exclus, dev_perso=None, dossier_perso=None):
+    """Destinations possibles d'après « lsblk -b --json » (fonction pure).
+
+    Écarte le disque à sauver (disques_exclus) en entier, les volumes non
+    inscriptibles ou trop petits, et le disque du système, dont seul le
+    dossier personnel est proposé (en dernier).
+    """
+    externes, internes = [], []
+
+    def points(noeud):
+        return [p for p in (noeud.get("mountpoints") or [noeud.get("mountpoint")]) if p]
+
+    def descendants(noeud):
+        yield noeud
+        for enfant in noeud.get("children") or []:
+            yield from descendants(enfant)
+
+    for disque in donnees.get("blockdevices", []):
+        chemin_disque = disque.get("path") or "/dev/" + disque.get("name", "")
+        if disque.get("type") != "disk" or chemin_disque in disques_exclus:
+            continue
+        noeuds = list(descendants(disque))
+        systeme = any(p in POINTS_MONTAGE_PROTEGES or p.startswith(PREFIXES_MONTAGE_LIVE)
+                      for n in noeuds for p in points(n))
+        for noeud in noeuds:
+            dev = noeud.get("path") or "/dev/" + noeud.get("name", "")
+            if (noeud.get("fstype") not in FS_DESTINATION
+                    or (noeud.get("size") or 0) < TAILLE_MINI_DESTINATION
+                    or noeud.get("ro") in (True, "1")):
+                continue
+            if systeme and dev != dev_perso:
+                continue
+            montes = points(noeud)
+            entree = {
+                "dev": dev, "disque": chemin_disque, "fstype": noeud.get("fstype"),
+                "modele": (disque.get("model") or "Disque").strip(),
+                "serie": (disque.get("serial") or "").strip(),
+                "taille": disque.get("size") or 0,
+                "etiquette": (noeud.get("label") or "").strip(),
+                "usb": disque.get("tran") == "usb",
+                "systeme": systeme,
+                "point": dossier_perso if systeme else (montes[0] if montes else None),
+            }
+            (internes if systeme else externes).append(entree)
+    return externes + internes
+
+
+def lister_destinations(disques_exclus):
+    """Destinations possibles, avec l'espace libre de celles déjà ouvertes."""
+    dossier_perso = os.path.expanduser("~")
+    dev_perso = None
+    try:
+        res = subprocess.run(
+            ["findmnt", "-n", "-o", "SOURCE", "--target", dossier_perso],
+            capture_output=True, text=True, timeout=15)
+        dev_perso = peripherique_de_sortie_findmnt(res.stdout)
+        res = subprocess.run(
+            ["lsblk", "-b", "--json", "-o",
+             "NAME,PATH,TYPE,SIZE,MODEL,SERIAL,MOUNTPOINT,FSTYPE,LABEL,RO,TRAN"],
+            capture_output=True, text=True, check=True, timeout=30)
+        destinations = destinations_depuis_lsblk(
+            json.loads(res.stdout), disques_exclus, dev_perso, dossier_perso)
+    except (OSError, ValueError, TypeError, subprocess.SubprocessError):
+        return []
+    for d in destinations:
+        d["libre"] = None
+        d["lecture_seule"] = False
+        if d["point"]:
+            try:
+                etat = os.statvfs(d["point"])
+                d["libre"] = etat.f_bavail * etat.f_frsize
+                d["lecture_seule"] = bool(etat.f_flag & os.ST_RDONLY)
+            except OSError:
+                pass
+    return destinations
+
+
+def nom_destination(d):
+    """« TOSHIBA HDWD110, S/N Y8NNHG3FS » : pour les phrases de confirmation."""
+    if d["systeme"]:
+        return "ce PC (dossier personnel)"
+    return d["modele"] + (f", S/N {d['serie']}" if d["serie"] else "")
+
+
+def texte_destination(d):
+    """Deux lignes : ce qu'on reconnaît, puis les détails."""
+    if d["systeme"]:
+        titre = "Ce PC — dossier personnel"
+    else:
+        titre = f"{d['modele']} — {taille_humaine(d['taille'])}" + (" (USB)" if d["usb"] else "")
+    if d.get("lecture_seule"):
+        etat = "lecture seule : impossible d'y copier"
+    elif d.get("libre") is not None:
+        etat = f"{taille_humaine(d['libre'])} libres"
+    else:
+        etat = "pas encore ouvert : KareDiag l'ouvrira"
+    details = [etat]
+    if d["etiquette"] and not d["systeme"]:
+        details.append(f"nom : {d['etiquette']}")
+    if d["serie"] and not d["systeme"]:
+        details.append(f"S/N {d['serie']}")
+    return titre + "\n      " + "   •   ".join(details)
+
+
+def dossier_date(point, prefixe):
+    """Dossier du jour, encore inexistant ou vide, sur la destination."""
+    base = os.path.join(point, f"{prefixe}_{datetime.now().strftime('%Y-%m-%d')}")
+    chemin, indice = base, 2
+    while os.path.lexists(chemin):
+        try:
+            if not os.listdir(chemin):
+                break
+        except OSError:
+            pass
+        chemin = f"{base}_{indice}"
+        indice += 1
+    return chemin
+
+
+def ouvrir_disque(d):
+    """Monte la destination et renvoie (point de montage, erreur).
+
+    D'abord comme le ferait le gestionnaire de fichiers (udisks, au nom de
+    l'utilisateur) ; à défaut, montage direct dans /media/<utilisateur>.
+    """
+    point = point_montage_de(d["dev"])
+    if point:
+        return point, None
+    nom = nom_utilisateur_original()
+    erreur = "udisksctl introuvable"
+    if shutil.which("udisksctl"):
+        commande = ["udisksctl", "mount", "-b", d["dev"]]
+        if est_root():
+            commande.append("--no-user-interaction")
+            if nom and nom != "root" and shutil.which("runuser"):
+                commande = ["runuser", "-u", nom, "--"] + commande
+        res = subprocess.run(commande, capture_output=True, text=True, timeout=60)
+        point = point_montage_de(d["dev"])
+        if point:
+            return point, None
+        erreur = (res.stderr or res.stdout).strip()
+    if not est_root() or not nom:
+        return None, erreur
+    cible = uid_proprietaire_original() or (0, 0)
+    nom_dossier = re.sub(r"[^\w.-]", "_", d["etiquette"]) or os.path.basename(d["dev"])
+    base = os.path.join("/media", nom, nom_dossier)
+    point, indice = base, 1
+    while os.path.ismount(point) or (os.path.isdir(point) and os.listdir(point)):
+        point, indice = f"{base}{indice}", indice + 1
+    os.makedirs(point, exist_ok=True)
+    args = ["mount"]
+    if d["fstype"] in ("ntfs", "vfat", "exfat"):
+        args += ["-o", f"uid={cible[0]},gid={cible[1]}"]
+    res = subprocess.run(args + [d["dev"], point], capture_output=True, text=True, timeout=60)
+    if res.returncode != 0:
+        with contextlib.suppress(OSError):
+            os.rmdir(point)
+        return None, (res.stderr or erreur).strip()
+    return point, None
+
+
+def creer_dossier_destination(chemin):
+    """Crée le dossier du jour, au nom de l'utilisateur d'origine."""
+    os.makedirs(chemin, exist_ok=True)
+    rendre_proprietaire(chemin)
+
+
+def disques_branches(racine="/sys/block"):
+    """Noms des disques présents (lecture de /sys : aucun accès disque)."""
+    presents = set()
+    for nom in os.listdir(racine):
+        if nom.startswith(("loop", "ram", "zram", "dm-", "md", "sr", "fd")):
+            continue
+        try:
+            with open(os.path.join(racine, nom, "size"), encoding="ascii") as f:
+                if int(f.read()) > 0:  # 0 = lecteur de cartes vide
+                    presents.add("/dev/" + nom)
+        except (OSError, ValueError):
+            continue
+    return presents
+
+
+def demonter_orphelins(fichier="/proc/mounts"):
+    """Retire de /media les montages d'un disque débranché : sinon l'ancien
+    dossier, mort, resterait à côté du nouveau."""
+    if not est_root():
+        return
+    try:
+        with open(fichier, encoding="utf-8") as f:
+            lignes = [ligne.split() for ligne in f]
+    except OSError:
+        return
+    for champs in lignes:
+        if (len(champs) > 1 and champs[0].startswith("/dev/")
+                and champs[1].startswith(("/media/", "/run/media/"))
+                and not os.path.exists(champs[0])):
+            point = champs[1].replace("\\040", " ")
+            subprocess.run(["umount", "-l", point], capture_output=True, text=True)
+
+
+class Reperage:
+    """Retrouve un disque parce que l'utilisateur le débranche puis le
+    rebranche. Logique seule, sans interface."""
+
+    def __init__(self, presents, disques_interdits):
+        self.avant = set(presents)
+        self.interdits = set(disques_interdits)
+        self.etape = "debrancher"
+        self.trouve = None
+
+    def observer(self, presents):
+        presents = set(presents)
+        partis = self.avant - presents
+        nouveaux = presents - self.avant
+        if partis & self.interdits:
+            self.etape = "erreur_source"
+        elif self.etape == "erreur_source":
+            # Disque à sauver rebranché (éventuellement sous un autre nom) :
+            # la liste n'est plus fiable, on demande de recommencer.
+            self.etape = "recommencer"
+        elif self.etape in ("trouve", "recommencer"):
+            pass
+        elif len(partis) > 1:
+            self.etape = "plusieurs"
+        elif self.etape == "plusieurs":
+            self.etape = "recommencer"
+        elif len(nouveaux) == 1:
+            # Rebranché, ou branché pour la première fois.
+            self.trouve = nouveaux.pop()
+            self.etape = "trouve"
+        elif partis:
+            self.etape = "rebrancher"
+            self.avant = presents
+        return self.etape
+
+
+STYLE_DIALOGUE = """
+    QDialog { background-color: #181a1f; }
+    QLabel { color: #abb2bf; font-size: 13px; }
+    QPushButton {
+        background-color: #2188ff; color: white; border-radius: 4px;
+        padding: 6px 12px; font-weight: bold; border: none;
+    }
+    QPushButton:hover { background-color: #006fe6; }
+    QPushButton:disabled { background-color: #3b4252; color: #606b7d; }
+    QListWidget {
+        background-color: #21252b; border: 1px solid #4b5263;
+        border-radius: 4px; color: #abb2bf; font-size: 13px;
+    }
+    QListWidget::item { padding: 8px; border-bottom: 1px solid #3e4451; }
+    QListWidget::item:selected { background-color: #2188ff; color: white; }
+"""
+
+
+class FenetreReperage(QDialog):
+    """« Je ne reconnais pas mon disque » : débrancher puis rebrancher."""
+
+    TEXTES = {
+        "debrancher": ("#e5c07b", "Étape 1 sur 2\n\nDébranchez maintenant le câble USB du disque\n"
+                       "où vous voulez COPIER vos fichiers.\n\n"
+                       "S'il n'est pas encore branché, branchez-le simplement."),
+        "rebrancher": ("#e5c07b", "Étape 2 sur 2\n\nParfait. Attendez 5 secondes,\n"
+                       "puis rebranchez ce même disque."),
+        "trouve": ("#98c379", "Disque trouvé !\n\nOuverture en cours..."),
+        "erreur_source": ("#e06c75", "STOP : c'est le disque À SAUVER !\n\nRebranchez-le, "
+                          "puis fermez cette fenêtre et recommencez\navec l'autre disque."),
+        "plusieurs": ("#e06c75", "Plusieurs disques sont partis en même temps :\n"
+                      "ils partagent le même boîtier ou le même câble.\n\n"
+                      "Rebranchez-les et utilisez plutôt le numéro de série,\n"
+                      "écrit sur l'étiquette du disque."),
+        "recommencer": ("#e5c07b", "Disque rebranché.\n\nFermez cette fenêtre, puis recommencez."),
+    }
+
+    def __init__(self, parent, disques_interdits, nom_source):
+        super().__init__(parent)
+        self.setWindowTitle("Retrouver mon disque")
+        self.setMinimumWidth(520)
+        self.setStyleSheet(STYLE_DIALOGUE)
+        self.interdits = disques_interdits
+        self.reperage = Reperage(disques_branches(), disques_interdits)
+        self.attente = 0
+        layout = QVBoxLayout(self)
+        alerte = QLabel(f"⚠ Ne débranchez JAMAIS le disque à sauver :\n{nom_source}")
+        alerte.setStyleSheet("color: #e06c75; font-weight: bold;")
+        alerte.setWordWrap(True)
+        layout.addWidget(alerte)
+        self.lbl_etape = QLabel("")
+        self.lbl_etape.setAlignment(Qt.AlignCenter)
+        self.lbl_etape.setMinimumHeight(150)
+        layout.addWidget(self.lbl_etape)
+        bouton = QPushButton("Annuler")
+        bouton.clicked.connect(self.reject)
+        layout.addWidget(bouton, alignment=Qt.AlignRight)
+        self.afficher()
+        self.minuteur = QTimer(self)
+        self.minuteur.timeout.connect(self.observer)
+        self.minuteur.start(500)
+
+    def afficher(self):
+        couleur, texte = self.TEXTES[self.reperage.etape]
+        self.lbl_etape.setText(texte)
+        self.lbl_etape.setStyleSheet(f"font-size: 15px; font-weight: bold; color: {couleur};")
+
+    def observer(self):
+        if self.reperage.etape == "trouve":
+            self.attente += 1  # laisse le temps de lire les partitions
+            if self.attente >= 6:
+                self.minuteur.stop()
+                self.accept()
+            return
+        self.reperage.observer(disques_branches())
+        self.afficher()
+
+    def done(self, resultat):
+        self.minuteur.stop()
+        super().done(resultat)
+
+
+class FenetreDestination(QDialog):
+    """Choix du disque de destination dans une liste reconnaissable."""
+
+    def __init__(self, parent, cible_source, prefixe, log_fn=None):
+        super().__init__(parent)
+        self.setWindowTitle("Où copier vos fichiers ?")
+        self.resize(680, 460)
+        self.setStyleSheet(STYLE_DIALOGUE)
+        self.prefixe = prefixe
+        self.log_fn = log_fn
+        self.chemin = None       # dossier choisi
+        self.automatique = False  # dossier daté, à créer au lancement
+        self.destination = None
+        self.disques_source = set()
+        if cible_source:
+            self.disques_source = disques_sous_jacents(cible_source) or {cible_source}
+        self.nom_source = " ".join(
+            description_peripherique(d) for d in sorted(self.disques_source)) or "inconnu"
+
+        layout = QVBoxLayout(self)
+        layout.addWidget(QLabel("Choisissez le disque sur lequel copier :"))
+        self.liste = QListWidget()
+        self.liste.itemSelectionChanged.connect(self.maj_bouton)
+        self.liste.itemDoubleClicked.connect(lambda _: self.valider())
+        layout.addWidget(self.liste)
+        self.lbl_info = QLabel("")
+        self.lbl_info.setWordWrap(True)
+        layout.addWidget(self.lbl_info)
+        note = QLabel(f"Non proposé, car c'est le disque à sauver : {self.nom_source}")
+        note.setWordWrap(True)
+        note.setStyleSheet("color: #e5c07b; font-size: 12px;")
+        layout.addWidget(note)
+
+        rangee = QHBoxLayout()
+        self.btn_reperer = QPushButton("Je ne reconnais pas mon disque")
+        self.btn_reperer.clicked.connect(self.reperer)
+        self.btn_actualiser = QPushButton("Actualiser")
+        self.btn_actualiser.clicked.connect(lambda: self.charger())
+        self.btn_parcourir = QPushButton("Parcourir (avancé)...")
+        self.btn_parcourir.clicked.connect(self.parcourir)
+        for bouton in (self.btn_reperer, self.btn_actualiser, self.btn_parcourir):
+            bouton.setAutoDefault(False)
+            rangee.addWidget(bouton)
+        layout.addLayout(rangee)
+        rangee = QHBoxLayout()
+        rangee.addStretch(1)
+        annuler = QPushButton("Annuler")
+        annuler.setAutoDefault(False)
+        annuler.clicked.connect(self.reject)
+        self.btn_choisir = QPushButton("Choisir ce disque")
+        self.btn_choisir.setDefault(True)
+        self.btn_choisir.clicked.connect(self.valider)
+        rangee.addWidget(annuler)
+        rangee.addWidget(self.btn_choisir)
+        layout.addLayout(rangee)
+        self.charger()
+
+    def charger(self, disque_a_choisir=None):
+        self.liste.clear()
+        destinations = en_arriere_plan(lister_destinations, self.disques_source)
+        for d in destinations:
+            element = QListWidgetItem(texte_destination(d))
+            element.setData(Qt.UserRole, d)
+            if d["lecture_seule"]:
+                element.setFlags(element.flags() & ~Qt.ItemIsEnabled)
+            self.liste.addItem(element)
+            if disque_a_choisir and d["disque"] == disque_a_choisir and not d["lecture_seule"]:
+                self.liste.setCurrentItem(element)
+        if not destinations:
+            self.lbl_info.setText(
+                "Aucun disque utilisable. Branchez un disque USB, puis « Actualiser ». "
+                "S'il est neuf ou vide, formatez-le d'abord en Zone 7.")
+        else:
+            self.lbl_info.setText("")
+        self.maj_bouton()
+
+    def maj_bouton(self):
+        self.btn_choisir.setEnabled(bool(self.liste.selectedItems()))
+
+    def operation_en_cours(self):
+        """Un test SMART tourne : ce n'est pas le moment de débrancher."""
+        fenetre = self.parent()
+        while fenetre is not None:
+            if any(t.get("etat") == "en_cours"
+                   for t in getattr(fenetre, "tests_smart", {}).values()):
+                return True
+            fenetre = fenetre.parent()
+        return False
+
+    def reperer(self):
+        if self.operation_en_cours():
+            QMessageBox.warning(
+                self, "Test en cours",
+                "Un test SMART est en cours (Zone 14).\n"
+                "Attendez sa fin ou arrêtez-le avant de débrancher un disque.")
+            return
+        en_arriere_plan(os.sync)  # rien ne doit rester à écrire
+        fenetre = FenetreReperage(self, self.disques_source, self.nom_source)
+        accepte = fenetre.exec_() == QDialog.Accepted
+        trouve = fenetre.reperage.trouve if accepte else None
+        en_arriere_plan(demonter_orphelins)
+        self.charger(trouve)
+        if trouve:
+            if self.liste.selectedItems():
+                self.lbl_info.setText("C'est celui-ci : il est sélectionné dans la liste.")
+            else:
+                self.lbl_info.setText(
+                    f"Disque trouvé ({description_peripherique(trouve)}), mais il n'est pas "
+                    "utilisable tel quel. S'il est vide, formatez-le en Zone 7.")
+
+    def valider(self):
+        elements = self.liste.selectedItems()
+        if not elements:
+            return
+        d = elements[0].data(Qt.UserRole)
+        point = d["point"]
+        if not point:
+            try:
+                point, erreur = en_arriere_plan(ouvrir_disque, d)
+            except Exception as e:
+                point, erreur = None, str(e)
+            if not point:
+                QMessageBox.critical(
+                    self, "Ouverture impossible",
+                    f"KareDiag n'a pas pu ouvrir {nom_destination(d)}.\n\n{erreur}")
+                return
+        if os.statvfs(point).f_flag & os.ST_RDONLY:
+            QMessageBox.critical(
+                self, "Disque en lecture seule",
+                f"{nom_destination(d)} est en lecture seule : impossible d'y copier.\n"
+                "Disque Windows mal éteint ou protégé ? Choisissez-en un autre.")
+            self.charger()
+            return
+        self.destination = d
+        self.chemin = dossier_date(point, self.prefixe)
+        self.automatique = True
+        self.accept()
+
+    def parcourir(self):
+        points = disques_dans_media()
+        depart = os.path.dirname(points[0]) if points else os.path.expanduser("~")
+        chemin = choisir_dossier(self, "Dossier de destination", depart, log_fn=self.log_fn)
+        if chemin:
+            self.chemin = chemin
+            self.accept()
+
+
 class KRecuperationWindow(DialogueAvecNettoyage):
     """Zone 3 : récupération de données (PhotoRec non-interactif, TestDisk)."""
 
@@ -5384,7 +5918,8 @@ class KRecuperationWindow(DialogueAvecNettoyage):
         groupe_dest = QGroupBox(" Dossier de destination (sur un AUTRE disque) ")
         row_dest = QHBoxLayout()
         self.txt_dest = QLineEdit()
-        self.btn_dest = QPushButton("Choisir...")
+        self.dossier_auto = None
+        self.btn_dest = QPushButton("Choisir le disque...")
         self.btn_dest.clicked.connect(self.choisir_destination)
         row_dest.addWidget(self.txt_dest, stretch=1)
         row_dest.addWidget(self.btn_dest)
@@ -5447,12 +5982,11 @@ class KRecuperationWindow(DialogueAvecNettoyage):
                     break
 
     def choisir_destination(self):
-        dossier = choisir_dossier(
-            self, "Dossier de récupération",
-            self.txt_dest.text().strip() or os.path.expanduser("~"),
-            log_fn=self.logg)
-        if dossier:
-            self.txt_dest.setText(dossier)
+        fenetre = FenetreDestination(
+            self, self.combo_cible.currentData(), "Recuperation", log_fn=self.logg)
+        if fenetre.exec_() == QDialog.Accepted:
+            self.dossier_auto = fenetre.chemin if fenetre.automatique else None
+            self.txt_dest.setText(fenetre.chemin)
 
     def verifier_outils(self):
         photorec = shutil.which("photorec")
@@ -5471,7 +6005,10 @@ class KRecuperationWindow(DialogueAvecNettoyage):
         return bool(photorec)
 
     def verifier_destination(self, cible):
-        chemin = self.txt_dest.text().strip()
+        dossier = chemin = self.txt_dest.text().strip()
+        if chemin and chemin == self.dossier_auto and not os.path.isdir(chemin):
+            # Dossier du jour : créé seulement une fois le disque vérifié.
+            chemin = os.path.dirname(chemin)
         if not chemin or not os.path.isdir(chemin):
             QMessageBox.critical(
                 self, "Destination invalide",
@@ -5493,6 +6030,8 @@ class KRecuperationWindow(DialogueAvecNettoyage):
                         "à récupérer. Choisissez un dossier sur un autre disque."
                     )
                     return False
+            if dossier != chemin:
+                creer_dossier_destination(dossier)
         except Exception as e:
             QMessageBox.critical(self, "Vérification impossible", str(e))
             return False
@@ -6598,7 +7137,8 @@ class KSauvetageWindow(DialogueAvecNettoyage):
         self.txt_destination = QLineEdit()
         self.txt_destination.setPlaceholderText("Dossier de destination sur le disque annexe...")
         self.txt_destination.textChanged.connect(self.maj_resume)
-        self.btn_parcourir_dest = QPushButton("Parcourir...")
+        self.dossier_auto = None
+        self.btn_parcourir_dest = QPushButton("Choisir le disque...")
         self.btn_parcourir_dest.clicked.connect(self.choisir_destination)
 
         ly_dst.addWidget(QLabel("Dossier :"))
@@ -6804,12 +7344,22 @@ class KSauvetageWindow(DialogueAvecNettoyage):
 
     # ---------- Destination ----------
     def choisir_destination(self):
-        chemin = choisir_dossier(
-            self, "Dossier de destination (disque annexe)", os.path.expanduser("~"),
-            log_fn=self.logg)
-        if chemin:
-            self.txt_destination.setText(chemin)
+        if not self.source_selectionnee():
+            QMessageBox.warning(self, "Source manquante",
+                                "Choisissez d'abord le disque à sauver.")
+            return
+        fenetre = FenetreDestination(
+            self, self.source_selectionnee(), "Sauvetage", log_fn=self.logg)
+        if fenetre.exec_() == QDialog.Accepted:
+            self.dossier_auto = fenetre.chemin if fenetre.automatique else None
+            self.txt_destination.setText(fenetre.chemin)
             self.maj_resume()
+
+    def dossier_existant(self, dest):
+        """Le dossier lui-même, ou son parent s'il sera créé par KareDiag."""
+        if dest and dest == self.dossier_auto and not os.path.isdir(dest):
+            return os.path.dirname(dest)
+        return dest
 
     def maj_resume(self):
         dest = self.txt_destination.text().strip()
@@ -6817,7 +7367,7 @@ class KSauvetageWindow(DialogueAvecNettoyage):
             self.lbl_resume.setText("")
             return
         try:
-            libre = shutil.disk_usage(dest).free
+            libre = shutil.disk_usage(self.dossier_existant(dest)).free
             self.lbl_resume.setText(f"Destination : {dest} — espace libre : {taille_humaine(libre)}")
         except Exception:
             self.lbl_resume.setText(f"Destination : {dest} — espace libre inconnu (chemin inexistant ?)")
@@ -6908,7 +7458,7 @@ class KSauvetageWindow(DialogueAvecNettoyage):
         message = (f"{len(self.resultats)} fichier(s) trouvé(s) — {taille_humaine(total)} à copier")
         if dest:
             try:
-                libre = shutil.disk_usage(dest).free
+                libre = shutil.disk_usage(self.dossier_existant(dest)).free
                 message += f" — libre sur destination : {taille_humaine(libre)}"
                 if libre < total:
                     message += " ⚠ INSUFFISANT"
@@ -6931,13 +7481,17 @@ class KSauvetageWindow(DialogueAvecNettoyage):
             QMessageBox.warning(self, "Rien à copier", "Lancez d'abord la recherche.")
             return
         dest = self.txt_destination.text().strip()
-        if not dest or not os.path.isdir(dest):
+        existant = self.dossier_existant(dest)
+        if not dest or not os.path.isdir(existant):
             QMessageBox.warning(self, "Destination invalide",
-                                "Choisissez un dossier de destination existant\n"
-                                "(sur le disque annexe, PAS sur le disque à sauver).")
+                                "Cliquez sur « Choisir le disque... » pour indiquer où copier\n"
+                                "(un autre disque, PAS le disque à sauver).")
             return
         racine = self.racine_recherche
-        if racine and os.path.realpath(dest).startswith(os.path.realpath(racine) + os.sep):
+        if racine and (os.path.realpath(existant) + os.sep).startswith(
+                os.path.realpath(racine).rstrip(os.sep) + os.sep) and (
+                os.path.realpath(racine) != os.sep
+                or os.stat(existant).st_dev == os.stat(racine).st_dev):
             QMessageBox.critical(
                 self, "Danger : destination sur la source",
                 "La destination se trouve SUR le disque que vous voulez sauver !\n"
@@ -6947,7 +7501,7 @@ class KSauvetageWindow(DialogueAvecNettoyage):
             planifier_copies, [c for c, _ in self.resultats], racine, dest, self.chk_arbo.isChecked())
         total_octets = sum(t for _, _, t in copies)
         try:
-            libre = shutil.disk_usage(dest).free
+            libre = shutil.disk_usage(existant).free
             if libre < total_octets:
                 QMessageBox.critical(
                     self, "Espace insuffisant",
@@ -6957,6 +7511,32 @@ class KSauvetageWindow(DialogueAvecNettoyage):
                 return
         except Exception:
             pass
+        source = en_arriere_plan(disques_du_chemin, racine)
+        cible = en_arriere_plan(disques_du_chemin, existant)
+        blocs = lister_blocs()
+
+        def nommer(disques, defaut):
+            return "\n".join(description_peripherique(d, blocs) for d in sorted(disques)) or defaut
+
+        meme_disque = ("\n⚠ C'est LE MÊME DISQUE : s'il est fatigué, écrire dessus peut "
+                       "l'achever.\nChoisissez de préférence un autre disque.\n"
+                       if source & cible else "")
+        reponse = QMessageBox.question(
+            self, "Lancer la copie ?",
+            f"Copier {len(copies)} fichier(s) ({taille_humaine(total_octets)})\n\n"
+            f"DEPUIS :\n{nommer(source, racine)}\n\n"
+            f"VERS :\n{nommer(cible, existant)}\n"
+            f"dossier : {dest}\n{meme_disque}\nLancer la copie ?",
+            QMessageBox.Yes | QMessageBox.No,
+            QMessageBox.No if meme_disque else QMessageBox.Yes)
+        if reponse != QMessageBox.Yes:
+            return
+        if dest != existant:
+            try:
+                creer_dossier_destination(dest)
+            except OSError as e:
+                QMessageBox.critical(self, "Dossier impossible à créer", str(e))
+                return
         if introuvables:
             self.logg(f"{len(introuvables)} fichier(s) déjà devenu(s) inaccessible(s) depuis la recherche.")
         self.logg("---")
@@ -7093,7 +7673,7 @@ class KDiskApp(QMainWindow):
         self.resize(min(1160, largeur_ecran), min(1040, int(hauteur_ecran * 0.93)))
 
         self.setStyleSheet("""
-            QMainWindow, QMessageBox { background-color: #181a1f; }
+            QMainWindow, QMessageBox, QInputDialog { background-color: #181a1f; }
             QGroupBox {
                 color: #00bcd4;
                 font-weight: bold;
@@ -7750,6 +8330,19 @@ class KDiskApp(QMainWindow):
             return
 
         format_choisi = self.combo_format.currentText()
+        if format_choisi not in LONGUEUR_NOM_DISQUE:
+            return
+        # Proposition différente pour chaque disque : fin du numéro de série.
+        serie = re.search(r"\[S/N: ([^\]]*)\]", self.combo_disks.currentText())
+        fin_serie = re.sub(r"[^A-Za-z0-9]", "", serie.group(1))[-4:] if serie else ""
+        nom, accepte = QInputDialog.getText(
+            self, "Nom du disque",
+            "Comment voulez-vous appeler ce disque ?\n"
+            "(un nom facile à reconnaître, par exemple SAUVETAGE)",
+            QLineEdit.Normal, f"DISQUE-{fin_serie}" if fin_serie else "SAUVETAGE")
+        if not accepte:
+            return
+        nom = nettoyer_nom_disque(nom, format_choisi)
         # ext4 retient un propriétaire : sans cela, le disque appartiendrait
         # à root et l'utilisateur ne pourrait rien y écrire.
         proprietaire = uid_proprietaire_original()
@@ -7758,14 +8351,12 @@ class KDiskApp(QMainWindow):
         option_proprietaire = "-E root_owner=%d:%d" % proprietaire
         reglages = {
             "ext4": {"outil": "mkfs.ext4", "paquet": "e2fsprogs", "type": "ext4",
-                     "mkfs": f'mkfs.ext4 -F {option_proprietaire} -L KAREDIAG "/dev/$part"'},
+                     "mkfs": f'mkfs.ext4 -F {option_proprietaire} -L {nom} "/dev/$part"'},
             "NTFS": {"outil": "mkfs.ntfs", "paquet": "ntfs-3g", "type": "ntfs",
-                     "mkfs": 'mkfs.ntfs -f -L KAREDIAG "/dev/$part"'},
+                     "mkfs": f'mkfs.ntfs -f -L {nom} "/dev/$part"'},
             "FAT32": {"outil": "mkfs.fat", "paquet": "dosfstools", "type": "fat32",
-                      "mkfs": 'mkfs.fat -F32 -n KAREDIAG "/dev/$part"'},
+                      "mkfs": f'mkfs.fat -F32 -n {nom} "/dev/$part"'},
         }
-        if format_choisi not in reglages:
-            return
         reglage = reglages[format_choisi]
 
         if not shutil.which("parted"):
@@ -7786,7 +8377,8 @@ class KDiskApp(QMainWindow):
         confirmation = QMessageBox.question(
             self, "Confirmation de formatage",
             f"Voulez-vous vraiment formater ce disque en {format_choisi} ?\n\n"
-            f"{description_peripherique(disque)}\n\n"
+            f"{description_peripherique(disque)}\n"
+            f"Nouveau nom : {nom}\n\n"
             "Attention : tout le disque sera effacé, puis une table de partitions GPT\n"
             "et une partition unique recouvrant tout le disque seront créées."
             + self.avertissement_test_smart(disque),

@@ -164,7 +164,7 @@ et `findmnt /` montre toujours `rw`.
 Le script de formatage a été réécrit (disque passé en argument). Formatez le
 disque de test en ext4, puis en NTFS, puis en FAT32.
 **Attendu** : « Formatage réussi » à chaque fois, et `lsblk -f /dev/sdX` montre
-une partition avec l'étiquette KAREDIAG.
+une partition portant le nom choisi.
 
 ### D6. Reprise d'un clonage : disques rebranchés, source modifiée (Zone 4)
 Disques de test uniquement (le test 3 écrit sur le disque SOURCE de test).
@@ -224,3 +224,15 @@ Lecture SMART sur un disque en veille, puis surveillance à 1 s.
    « Oui » et « Non ».
 3. Clonage. **Attendu** : barre de progression fixe au-dessus du journal. Si un
    disque est branché en USB 2, l'avertissement apparaît avant la confirmation.
+
+### F7. Choix du disque de destination (8.8.4)
+1. Zone 7 : formatez deux disques de test. **Attendu** : un nom est demandé,
+   avec une proposition différente pour chacun.
+2. Zone 17, « Choisir le disque... ». **Attendu** : le disque source n'est pas
+   dans la liste. Un disque démonté y figure et s'ouvre quand on le choisit.
+3. « Je ne reconnais pas mon disque » : débranchez puis rebranchez le disque de
+   destination. **Attendu** : il est retrouvé et sélectionné.
+4. Recommencez en débranchant le disque source (disque de test uniquement).
+   **Attendu** : message « STOP », aucun disque sélectionné.
+5. Lancez la copie. **Attendu** : phrase « DEPUIS ... VERS ... », puis dossier
+   `Sauvetage_<date>` créé, qui vous appartient.
