@@ -51,7 +51,7 @@ from PyQt5.QtGui import (QColor, QBrush, QIcon, QPixmap, QPainter, QPen,
                          QFont, QPainterPath, QTextCursor)
 
 NOM_APPLICATION = "KareDiag"
-VERSION_APPLICATION = "8.8.2"
+VERSION_APPLICATION = "8.8.3"
 
 
 # ============================================================
@@ -558,7 +558,7 @@ class KPVWindow(QDialog):
         btn_frame = QHBoxLayout()
         self.run_btn = QPushButton("▶ Lancer les tests")
         self.run_btn.clicked.connect(self.run_all_tests)
-        self.save_btn = QPushButton("💾 Exporter le rapport (JSON)")
+        self.save_btn = QPushButton("Exporter le rapport (JSON)")
         self.save_btn.setEnabled(False)
         self.save_btn.clicked.connect(self.save_report)
 
@@ -1273,7 +1273,7 @@ class KAlertesWindow(QDialog):
         layout.addWidget(note)
 
         btn_frame = QHBoxLayout()
-        self.btn_scan = QPushButton("🔍 Scanner maintenant")
+        self.btn_scan = QPushButton("Scanner maintenant")
         self.btn_scan.clicked.connect(self.scanner)
         self.btn_export = QPushButton("Exporter le rapport")
         self.btn_export.setEnabled(False)
@@ -1355,7 +1355,7 @@ class KAlertesWindow(QDialog):
             self.lbl_resume.setText("⚠️ " + resume)
             self.lbl_resume.setStyleSheet("font-weight: bold; color: #e5c07b;")
         else:
-            self.lbl_resume.setText("🛑 " + resume)
+            self.lbl_resume.setText(resume)
             self.lbl_resume.setStyleSheet("font-weight: bold; color: #e06c75;")
         self.btn_export.setEnabled(True)
         self.btn_scan.setEnabled(True)
@@ -2917,6 +2917,8 @@ class SuiviDdrescue:
 
     def traiter(self, ligne):
         ligne = ligne.strip()
+        if ligne == "Press Ctrl-C to interrupt":
+            return None  # sans objet ici : il y a un bouton « Arrêter »
         if self.MOTIF_PHASE.match(ligne):
             if ligne == self.phase:
                 return None
@@ -3892,7 +3894,7 @@ def html_guide_recuperation():
     """Contenu du guide : vrai/faux du formatage, réflexes, protocole."""
     return """
 <div style='color:#abb2bf; font-size:12px;'>
-<p style='color:#00bcd4; font-size:14px; font-weight:bold;'>🧭 Guide : récupérer des données — ce qu'il faut savoir AVANT d'agir</p>
+<p style='color:#00bcd4; font-size:14px; font-weight:bold;'>Guide : récupérer des données — ce qu'il faut savoir AVANT d'agir</p>
 
 <p style='color:#e5c07b; font-size:13px; font-weight:bold;'>⚠️ Règle n°1 : NE RIEN ÉCRIRE sur le disque en détresse</p>
 <ul>
@@ -3902,7 +3904,7 @@ def html_guide_recuperation():
 <li>Idéal : éteindre la machine et travailler depuis une session de secours (votre clé KareDiag !).</li>
 </ul>
 
-<p style='color:#e5c07b; font-size:13px; font-weight:bold;'>📖 Le vrai/faux du formatage</p>
+<p style='color:#e5c07b; font-size:13px; font-weight:bold;'>Le vrai/faux du formatage</p>
 <table width='100%' cellpadding='4' cellspacing='0' border='1' style='border-color:#3e4451;'>
 <tr style='color:#00bcd4;'><td><b>Situation</b></td><td><b>Ce qui s'est réellement passé</b></td><td><b>Récupérable ?</b></td></tr>
 <tr><td>Formatage <b>rapide</b> (défaut Windows)</td><td>Seule la table des fichiers (l'index !) est effacée. Les données sont toujours sur le disque, comme un livre dont on aurait arraché le sommaire.</td><td style='color:#98c379;'><b>OUI, de bons espoirs</b></td></tr>
@@ -3911,7 +3913,7 @@ def html_guide_recuperation():
 <tr><td><b>SSD</b> effacé</td><td>Le TRIM purge les blocs libres en arrière-plan, sous quelques jours.</td><td style='color:#d16969;'>Quasiment impossible après coup</td></tr>
 </table>
 
-<p style='color:#e5c07b; font-size:13px; font-weight:bold;'>🛠️ Le protocole recommandé (dans l'ordre)</p>
+<p style='color:#e5c07b; font-size:13px; font-weight:bold;'>Le protocole recommandé (dans l'ordre)</p>
 <ol>
 <li><b>Arrêter d'utiliser le disque</b> (règle n°1).</li>
 <li><b>Zone 5 — Lecture SMART</b> : le diagnostic de santé (secteurs réalloués, erreurs). C'est lui qui décide de la suite.</li>
@@ -3922,10 +3924,10 @@ def html_guide_recuperation():
 <li><b>Restituer</b> : vérifiez les fichiers importants, remettez-les au propriétaire AVEC le rapport (fichiers sauvés / fichiers perdus).</li>
 </ol>
 
-<p style='color:#e5c07b; font-size:13px; font-weight:bold;'>📏 Cloner vers un disque plus petit ?</p>
+<p style='color:#e5c07b; font-size:13px; font-weight:bold;'>Cloner vers un disque plus petit ?</p>
 <p>La Zone 4 copie <b>secteur par secteur</b> : la destination doit être <b>au moins aussi grande que la source</b>, même si celle-ci est presque vide. Pour ne copier que les données utilisées vers un disque plus petit (par exemple 400 Go de données d'un disque de 1 To vers un disque de 750 Go), utilisez <b>Clonezilla</b>, conçu pour ce « clonage intelligent ». Sur un disque défaillant, faites d'abord l'image complète avec la Zone 4, puis travaillez sur la copie.</p>
 
-<p style='color:#e5c07b; font-size:13px; font-weight:bold;'>🏥 Quand appeler un professionnel ?</p>
+<p style='color:#e5c07b; font-size:13px; font-weight:bold;'>Quand appeler un professionnel ?</p>
 <ul>
 <li>Le disque <b>cliquette</b>, gratte ou fait un bruit métallique → ÉTEIGNEZ, ne retentez pas.</li>
 <li>Le disque <b>n'est plus détecté</b> du tout par le BIOS/la machine.</li>
@@ -3934,11 +3936,11 @@ def html_guide_recuperation():
 <li>⚠️ N'ouvrez JAMAIS un disque dur vous-même : une poussière invisible sur les plateaux peut détruire les données à jamais.</li>
 </ul>
 
-<p style='color:#e5c07b; font-size:13px; font-weight:bold;'>💡 Mots rassurants</p>
+<p style='color:#e5c07b; font-size:13px; font-weight:bold;'>Mots rassurants</p>
 <ul>
 <li>Un formatage rapide (le plus fréquent) n'est PAS une condamnation : TestDisk ou PhotoRec récupèrent l'essentiel dans la majorité des cas.</li>
 <li>Un fichier effacé par erreur se récupère souvent intégralement s'il n'a pas été réécrit.</li>
-<li>La seule bêtise vraiment irréparable, c'est d'écrire dessus. À partir du moment où vous ne touchez plus à rien… vous avez déjà gagné. 😊</li>
+<li>La seule bêtise vraiment irréparable, c'est d'écrire dessus. À partir du moment où vous ne touchez plus à rien… vous avez déjà gagné. </li>
 </ul>
 </div>
 """
@@ -4017,9 +4019,9 @@ class KAuditWindow(QDialog):
         layout.addWidget(note)
 
         row_btns = QHBoxLayout()
-        self.btn_lancer = QPushButton("🩺 Lancer l'audit")
+        self.btn_lancer = QPushButton("Lancer l'audit")
         self.btn_lancer.clicked.connect(self.lancer_audit)
-        self.btn_export_html = QPushButton("🌐 Exporter le rapport (HTML)")
+        self.btn_export_html = QPushButton("Exporter le rapport (HTML)")
         self.btn_export_html.setEnabled(False)
         self.btn_export_html.clicked.connect(self.exporter_html)
         row_btns.addWidget(self.btn_lancer)
@@ -4328,9 +4330,9 @@ class KAuditCompareWindow(QDialog):
     recommandations (résolues / apparues / persistantes), export HTML."""
 
     STATUTS = {
-        "resolue": ("🟢 RÉSOLUE",),
-        "apparue": ("🔴 APPARUE",),
-        "persistante": ("🟡 PERSISTANTE",),
+        "resolue": ("RÉSOLUE",),
+        "apparue": ("APPARUE",),
+        "persistante": ("PERSISTANTE",),
     }
 
     def __init__(self, parent=None):
@@ -4403,9 +4405,9 @@ class KAuditCompareWindow(QDialog):
         self.combo_avant.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
         self.combo_apres = QComboBox()
         self.combo_apres.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
-        self.btn_comparer = QPushButton("🔎 Comparer")
+        self.btn_comparer = QPushButton("Comparer")
         self.btn_comparer.clicked.connect(self.comparer)
-        self.btn_export_html = QPushButton("🌐 Exporter la comparaison (HTML)")
+        self.btn_export_html = QPushButton("Exporter la comparaison (HTML)")
         self.btn_export_html.setEnabled(False)
         self.btn_export_html.clicked.connect(self.exporter_comparaison)
 
@@ -4666,9 +4668,9 @@ class KAuditCompareWindow(QDialog):
                 </tr>"""
                 return html
 
-            motif_resolue, couleur_resolue = "🟢 RÉSOLUE", "#98c379"
-            motif_apparue, couleur_apparue = "🔴 APPARUE", "#e06c75"
-            motif_persistante, couleur_persistante = "🟡 PERSISTANTE", "#e5c07b"
+            motif_resolue, couleur_resolue = "RÉSOLUE", "#98c379"
+            motif_apparue, couleur_apparue = "APPARUE", "#e06c75"
+            motif_persistante, couleur_persistante = "PERSISTANTE", "#e5c07b"
             html = f"""<!DOCTYPE html>
 <html lang="fr">
 <head>
@@ -4830,7 +4832,7 @@ class KOutilsDisquesWindow(DialogueAvecNettoyage):
         row_surface = QHBoxLayout()
         self.btn_debit = QPushButton("⏱️ Débit lecture (~10 s)")
         self.btn_debit.clicked.connect(self.lancer_debit)
-        self.btn_badblocks = QPushButton("🧱 badblocks complet (heures)")
+        self.btn_badblocks = QPushButton("badblocks complet (heures)")
         self.btn_badblocks.clicked.connect(self.lancer_badblocks)
         row_surface.addWidget(self.btn_debit)
         row_surface.addWidget(self.btn_badblocks)
@@ -4849,7 +4851,7 @@ class KOutilsDisquesWindow(DialogueAvecNettoyage):
         row_ssd = QHBoxLayout()
         self.btn_trim = QPushButton("✨ fstrim (partitions montées)")
         self.btn_trim.clicked.connect(self.lancer_trim)
-        self.btn_nvme = QPushButton("🧠 Attributs NVMe (usure, température)")
+        self.btn_nvme = QPushButton("Attributs NVMe (usure, température)")
         self.btn_nvme.clicked.connect(self.lancer_nvme)
         row_ssd.addWidget(self.btn_trim)
         row_ssd.addWidget(self.btn_nvme)
@@ -5283,6 +5285,7 @@ class KOutilsDisquesWindow(DialogueAvecNettoyage):
 
     def arreter(self):
         if self.process is not None:
+            self.btn_arreter.setEnabled(False)
             self.log("Interruption demandée par l'utilisateur...")
             self.process.kill()
 
@@ -5393,9 +5396,9 @@ class KRecuperationWindow(DialogueAvecNettoyage):
         layout.addWidget(self.lbl_outils)
 
         row_btns = QHBoxLayout()
-        self.btn_photorec = QPushButton("🔎 Lancer PhotoRec")
+        self.btn_photorec = QPushButton("Lancer PhotoRec")
         self.btn_photorec.clicked.connect(self.lancer_photorec)
-        self.btn_testdisk = QPushButton("🖥️ Ouvrir TestDisk (terminal)")
+        self.btn_testdisk = QPushButton("Ouvrir TestDisk (terminal)")
         self.btn_testdisk.clicked.connect(self.ouvrir_testdisk)
         self.btn_arreter = QPushButton("Arrêter")
         self.btn_arreter.setEnabled(False)
@@ -5638,6 +5641,7 @@ class KRecuperationWindow(DialogueAvecNettoyage):
     def arreter(self):
         if self.process is not None:
             self.arret_demande = True
+            self.btn_arreter.setEnabled(False)
             self.logg("Arrêt demandé...")
             self.process.terminate()
             processus = self.process
@@ -5785,7 +5789,7 @@ class KClonageWindow(DialogueAvecNettoyage):
         layout.addWidget(self.lbl_resume)
 
         row_btns = QHBoxLayout()
-        self.btn_lancer = QPushButton("🐑 Lancer le clonage")
+        self.btn_lancer = QPushButton("Lancer le clonage")
         self.btn_lancer.clicked.connect(self.lancer_clonage)
         self.btn_arreter = QPushButton("Arrêter")
         self.btn_arreter.setEnabled(False)
@@ -5798,7 +5802,7 @@ class KClonageWindow(DialogueAvecNettoyage):
         self.chk_empreinte = QCheckBox(
             "Calculer l'empreinte SHA-256 après un clonage vers une image")
         self.chk_empreinte.setChecked(True)
-        self.btn_verif_empreinte = QPushButton("\U0001f9ee Vérifier une image")
+        self.btn_verif_empreinte = QPushButton("Vérifier une image")
         self.btn_verif_empreinte.clicked.connect(self.verifier_image)
         row_empreinte.addWidget(self.chk_empreinte)
         row_empreinte.addWidget(self.btn_verif_empreinte)
@@ -6243,6 +6247,7 @@ class KClonageWindow(DialogueAvecNettoyage):
     def arreter(self):
         if self.process is not None:
             self.arret_demande = True
+            self.btn_arreter.setEnabled(False)
             self.logg_avertissement(
                 "Arrêt demandé : ddrescue termine d'écrire son journal "
                 f"(jusqu'à {DELAI_ARRET_DDRESCUE_MS // 1000} s), patientez...")
@@ -6371,7 +6376,7 @@ class KClonageWindow(DialogueAvecNettoyage):
                       "  image :   " + empreinte + "\n"
                       "  fichier : " + attendue)
             QMessageBox.critical(
-                self, "Image corrompue \U0001f9db",
+                self, "Image corrompue",
                 "L'empreinte SHA-256 de l'image est DIFFÉRENTE de la référence.\n\n"
                 "L'image a été corrompue ou modifiée depuis l'enregistrement.\n"
                 "Ne l'utilisez pas pour une restauration.")
@@ -6540,7 +6545,7 @@ class KSauvetageWindow(DialogueAvecNettoyage):
         self.chk_lecture_seule.setChecked(True)
         ly_src.addWidget(self.chk_lecture_seule, 1, 0, 1, 3)
 
-        self.btn_monter = QPushButton("🔐 Monter en lecture seule")
+        self.btn_monter = QPushButton("Monter en lecture seule")
         self.btn_monter.clicked.connect(self.monter_lecture_seule)
         ly_src.addWidget(self.btn_monter, 2, 0)
 
@@ -6608,9 +6613,9 @@ class KSauvetageWindow(DialogueAvecNettoyage):
         layout.addWidget(self.lbl_resume)
 
         row_btns = QHBoxLayout()
-        self.btn_rechercher = QPushButton("🔍 Rechercher les fichiers")
+        self.btn_rechercher = QPushButton("Rechercher les fichiers")
         self.btn_rechercher.clicked.connect(self.lancer_recherche)
-        self.btn_sauver = QPushButton("💾 Lancer le sauvetage")
+        self.btn_sauver = QPushButton("Lancer le sauvetage")
         self.btn_sauver.clicked.connect(self.lancer_sauvetage)
         self.btn_sauver.setEnabled(False)
         self.btn_arreter = QPushButton("Arrêter")
@@ -6916,6 +6921,7 @@ class KSauvetageWindow(DialogueAvecNettoyage):
     # ---------- Sauvetage ----------
     def demander_arret(self):
         self.arret = True
+        self.btn_arreter.setEnabled(False)
         if self.process_recherche is not None:
             self.process_recherche.kill()
         self.lbl_progression.setText("Arrêt demandé...")
@@ -7080,7 +7086,7 @@ class KDiskApp(QMainWindow):
             f"KareDiag - Maintenance et diagnostic système ({distro_detectee()})"
         )
         if est_root():
-            titre_fenetre += "  —  [🛡️ Mode Administrateur]"
+            titre_fenetre += "  —  [Mode Administrateur]"
         self.setWindowTitle(titre_fenetre)
         hauteur_ecran = QApplication.primaryScreen().availableGeometry().height()
         largeur_ecran = QApplication.primaryScreen().availableGeometry().width()
@@ -7257,7 +7263,7 @@ class KDiskApp(QMainWindow):
 
         layout_z5_n3 = QHBoxLayout()
         self.btn_outils_disques = QPushButton(
-            "🧰 Dépannage avancé des disques (réparation, surface, NVMe)")
+            "Dépannage avancé des disques (réparation, surface, NVMe)")
         self.btn_outils_disques.clicked.connect(self.ouvrir_koutils_disques)
         layout_z5_n3.addWidget(self.btn_outils_disques)
         layout_zone5.addLayout(layout_z5_n3)
@@ -7519,7 +7525,7 @@ class KDiskApp(QMainWindow):
 
         lbl_ksauvetage = QLabel("Recherche par formats (.jpg, .png, .pdf, .doc, .odt...) et copie vers un disque annexe — pour récupérer les données d'un disque fatigué (montage lecture seule recommandé).")
         lbl_ksauvetage.setWordWrap(False)
-        self.btn_open_ksauvetage = QPushButton("📁 Sauvetage de documents")
+        self.btn_open_ksauvetage = QPushButton("Sauvetage de documents")
         self.btn_open_ksauvetage.clicked.connect(self.ouvrir_ksauvetage)
 
         layout_zone17.addWidget(lbl_ksauvetage, stretch=1)

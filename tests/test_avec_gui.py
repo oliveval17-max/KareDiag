@@ -314,7 +314,7 @@ class TestZones(unittest.TestCase):
             "pct rescued:    2.37%, read errors:          0, remaining time:      1h 24m\n"
             "time since last successful read:          0s\n"
             "Copying non-tried blocks... Pass 1 (forwards)\n")
-        sortie = ("GNU ddrescue 1.29\nInitial status (read from mapfile)\n"
+        sortie = ("GNU ddrescue 1.29\nPress Ctrl-C to interrupt\nInitial status (read from mapfile)\n"
                   "rescued: 7103 MB, tried: 0 B, bad-sector: 0 B, bad areas: 0\n"
                   + "".join(bloc.format(23000 + i) for i in range(50))
                   + "Interrupted by user")
@@ -331,6 +331,24 @@ class TestZones(unittest.TestCase):
             self.assertEqual(suivi.pourcent(), 2.37)
             for attendu in ("23049 Mo", "192 Mo/s", "191 Mo/s", "1h 24m", "1m 27s"):
                 self.assertIn(attendu, suivi.resume())
+
+    def test_bouton_arreter_un_seul_clic(self):
+        for classe, message in ((kd.KClonageWindow, "Arrêt demandé"),
+                                (kd.KRecuperationWindow, "Arrêt demandé"),
+                                (kd.KOutilsDisquesWindow, "Interruption demandée")):
+            f = classe()
+            f.show()
+            f.process = QProcess(f)
+            f.process.start("sh", ["-c", "trap '' TERM; while :; do sleep 0.1; done"])
+            f.process.waitForStarted()
+            f.btn_arreter.setEnabled(True)
+            QTest.mouseClick(f.btn_arreter, Qt.LeftButton)
+            QTest.mouseClick(f.btn_arreter, Qt.LeftButton)
+            self.assertEqual(f.log_text.toPlainText().count(message), 1, classe.__name__)
+            processus, f.process = f.process, None
+            processus.kill()
+            processus.waitForFinished(2000)
+            f.close()
 
     def test_alerte_liaison_usb2(self):
         with tempfile.TemporaryDirectory() as d:
