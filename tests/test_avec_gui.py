@@ -545,6 +545,7 @@ class TestZones(unittest.TestCase):
             f = kd.FenetreDestination(None, "/dev/sda1", "Sauvetage")
             f.reperer()
             f.alertes = alerte.call_count
+            f.info = f.lbl_info.text()
             selection = f.liste.selectedItems()
             f.choisi = selection[0].data(Qt.UserRole)["disque"] if selection else None
             f.charger()
@@ -571,6 +572,18 @@ class TestZones(unittest.TestCase):
         self.assertEqual(reperage.parti, b)
         f = self.reperer({a: "S", b: "D"}, {a: "S", c: "AUTRE"}, [{a, c}])
         self.assertIsNone(f.choisi)
+        # Sans numéro de série : jamais sélectionné d'office.
+        for observations in ([{a, c}], [{a}, {a, c}]):
+            f = self.reperer({a: "S", b: "S/N inconnu"}, {a: "S", c: "S/N inconnu"}, observations)
+            self.assertIsNone(f.choisi)
+            self.assertIn("sélectionnez-le", f.info)
+        # Le numéro de série disparaît ou apparaît : identités différentes.
+        f = self.reperer({a: "S", b: "D"}, {a: "S", c: "S/N inconnu"}, [{a}, {a, c}])
+        self.assertIsNone(f.choisi)
+        self.assertIn("AUTRE disque", f.info)
+        # Premier branchement : rien à comparer, sélectionné.
+        f = self.reperer({a: "S"}, {a: "S", c: "S/N inconnu"}, [{a}, {a, c}])
+        self.assertEqual(f.choisi, c)
 
     def test_source_sans_numero_de_serie_debranchee(self):
         """Revenue sous un autre nom, elle ne doit jamais être proposée."""
@@ -606,18 +619,37 @@ class TestZones(unittest.TestCase):
             os.makedirs(os.path.join(d, "dev/block"))
             os.makedirs(os.path.join(d, "x/sdz/sdz1"))
             os.symlink(os.path.join(d, "x/sdz/sdz1"), os.path.join(d, "dev/block/8:17"))
-            racine = {"type": "overlay"}
+            def support(racine, numeros, code=0, porteurs=None):
+                sortie = json.dumps({"loopdevices": [{"name": "x", "back-maj:min": n}
+                                                     for n in numeros]})
 
-            def faux_run(args, **kw):
-                sortie = racine["type"] if args[0] == "findmnt" else " 8:17\n  0:25\n"
-                return subprocess.CompletedProcess(args, 0, sortie, "")
+                def faux_run(args, **kw):
+                    if code is None:
+                        raise FileNotFoundError("losetup")
+                    return subprocess.CompletedProcess(args, code, "" if code else sortie, "")
 
-            with mock.patch.object(kd.subprocess, "run", faux_run), \
-                    mock.patch.object(kd, "disques_sous_jacents",
-                                      lambda c: {"/dev/sdz"} if c == "/dev/sdz1" else {c}):
-                self.assertEqual(kd.disques_support_live(d), {"/dev/sdz"})
-                racine["type"] = "ext4"  # système installé
-                self.assertEqual(kd.disques_support_live(d), set())
+                with mock.patch.object(kd.subprocess, "run", faux_run), \
+                        mock.patch.object(kd, "type_racine", lambda: racine), \
+                        mock.patch.object(kd, "disques_sous_jacents",
+                                          lambda c: {"/dev/sdz"} if porteurs is None else porteurs):
+                    return kd.disques_support_live(d)
+
+            self.assertEqual(support("overlay", ["8:17", "0:25"]), {"/dev/sdz"})
+            self.assertEqual(support("overlay", ["0:25"]), set())  # tout en mémoire
+            self.assertEqual(support("ext4", []), set())           # système installé
+            # Réserve de Mistral : tout échec doit donner « indéterminable ».
+            self.assertIsNone(support("overlay", ["8:17"], code=1))
+            self.assertIsNone(support("overlay", ["8:17"], code=None))
+            self.assertIsNone(support("overlay", []))
+            self.assertIsNone(support("overlay", ["8:17", ""]))
+            self.assertIsNone(support("overlay", ["8:99"]))
+            self.assertIsNone(support("overlay", ["8:17"], porteurs=set()))
+            self.assertIsNone(support(None, []))
+        self.assertIsNotNone(kd.type_racine())
+        with mock.patch.object(kd, "disques_support_live", lambda: None), \
+                mock.patch.object(kd.subprocess, "run", lambda a, **k:
+                                  subprocess.CompletedProcess(a, 0, "/endroit/inconnu\n", "")):
+            self.assertTrue(kd.device_contient_systeme("/dev/sdz"))
         with mock.patch.object(kd, "disques_support_live", lambda: {"/dev/sdz"}), \
                 mock.patch.object(kd, "disques_du_chemin", lambda c: {c}), \
                 mock.patch.object(kd.subprocess, "run", lambda a, **k:

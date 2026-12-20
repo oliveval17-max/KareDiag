@@ -53,7 +53,7 @@ from PyQt5.QtGui import (QColor, QBrush, QIcon, QPixmap, QPainter, QPen,
                          QFont, QPainterPath, QTextCursor)
 
 NOM_APPLICATION = "KareDiag"
-VERSION_APPLICATION = "8.8.8"
+VERSION_APPLICATION = "8.8.9"
 
 
 # ============================================================
@@ -2909,6 +2909,14 @@ def serie_peripherique(chemin, blocs):
     return None
 
 
+def identite_affichee(chemin, blocs):
+    """Modèle, numéro de série et taille, sans le nom (sda, sdb...)."""
+    for bloc in blocs:
+        if bloc["nom"] == chemin:
+            return bloc["affichage"].partition(" — ")[2] or None
+    return None
+
+
 def vitesse_usb(chemin_bloc, racine_sys="/sys"):
     """Vitesse négociée en Mbit/s d'un disque USB (480 = USB 2, 5000 et plus
     = USB 3), ou None s'il n'est pas en USB."""
@@ -3118,31 +3126,61 @@ def points_montage_proteges(sortie_lsblk):
     return trouves
 
 
+def type_racine(fichier="/proc/self/mountinfo"):
+    """Système de fichiers de « / », lu directement dans le noyau."""
+    trouve = None
+    try:
+        with open(fichier, encoding="utf-8") as f:
+            for ligne in f:
+                avant, _, apres = ligne.partition(" - ")
+                if avant.split()[4:5] == ["/"] and apres.split():
+                    trouve = apres.split()[0]  # le dernier montage l'emporte
+    except OSError:
+        pass
+    return trouve
+
+
 def disques_support_live(racine_sys="/sys"):
     """Disques d'où tourne la session Live, quel que soit leur point de montage.
 
     En session Live, « / » est une superposition posée sur une image
     compressée, elle-même lue par un périphérique loop. Le noyau sait sur
     quel disque se trouve cette image : on ne dépend donc pas du chemin de
-    montage, qui varie d'une distribution à l'autre. Ensemble vide hors
-    session Live, ou si le système est entièrement chargé en mémoire.
+    montage, qui varie d'une distribution à l'autre.
+
+    Ensemble vide hors session Live, ou si l'image est en mémoire. None si
+    c'est INDÉTERMINABLE : l'appelant doit alors refuser d'effacer.
     """
-    try:
-        res = subprocess.run(["findmnt", "-n", "-o", "FSTYPE", "/"],
-                             capture_output=True, text=True, timeout=15)
-        if res.stdout.strip() not in ("overlay", "aufs", "squashfs"):
-            return set()
-        res = subprocess.run(["losetup", "-l", "-n", "-O", "BACK-MAJ:MIN"],
-                             capture_output=True, text=True, timeout=15)
-    except Exception:
+    racine = type_racine()
+    if racine is None:
+        return None
+    if racine not in ("overlay", "aufs", "squashfs", "erofs"):
         return set()
+    try:
+        res = subprocess.run(["losetup", "-l", "-J", "-O", "NAME,BACK-MAJ:MIN"],
+                             capture_output=True, text=True, timeout=15)
+        if res.returncode != 0:
+            return None
+        boucles = json.loads(res.stdout)["loopdevices"]
+    except Exception:
+        return None
     disques = set()
-    for numero in res.stdout.split():
+    doute = not boucles
+    for boucle in boucles:
+        numero = (boucle.get("back-maj:min") or "").strip()
+        if not numero:
+            doute = True
+            continue
         chemin = os.path.join(racine_sys, "dev/block", numero)
-        if os.path.exists(chemin):  # 0:NN = image en mémoire, pas un disque
-            disques |= disques_sous_jacents(
-                "/dev/" + os.path.basename(os.path.realpath(chemin)))
-    return disques
+        if not os.path.exists(chemin):
+            # 0:NN = fichier en mémoire, pas un disque ; sinon, inexplicable.
+            doute = doute or not numero.startswith("0:")
+            continue
+        porteurs = disques_sous_jacents(
+            "/dev/" + os.path.basename(os.path.realpath(chemin)))
+        doute = doute or not porteurs
+        disques |= porteurs
+    return None if doute else disques
 
 
 def device_contient_systeme(chemin):
@@ -3165,7 +3203,10 @@ def device_contient_systeme(chemin):
             if points_montage_proteges(res.stdout):
                 return True
             support = disques_support_live()
-            return bool(support and support & disques_du_chemin(chemin))
+            if not support:
+                return support is None  # indéterminable : on refuse
+            disques = disques_du_chemin(chemin)
+            return not disques or bool(support & disques)
     return True
 
 
@@ -5315,6 +5356,8 @@ class KOutilsDisquesWindow(DialogueAvecNettoyage):
             return
         if lourd:
             prefixe = prefixe_privilege()
+            if args[:len(prefixe)] != prefixe:
+                prefixe = []  # commande sans élévation : ne rien lui retirer
             args = prefixe + priorite_basse() + args[len(prefixe):]
         self.op_titre = titre
         self.fin_callback = fin
@@ -5519,7 +5562,7 @@ def lister_destinations(disques_exclus):
             if res.returncode == 0:
                 break
         destinations = destinations_depuis_lsblk(
-            json.loads(res.stdout), set(disques_exclus) | disques_support_live(),
+            json.loads(res.stdout), set(disques_exclus) | (disques_support_live() or set()),
             dev_perso, dossier_perso)
     except (OSError, ValueError, TypeError, subprocess.SubprocessError):
         return []
@@ -5779,9 +5822,9 @@ class FenetreReperage(QDialog):
         self.lbl_etape.setAlignment(Qt.AlignCenter)
         self.lbl_etape.setMinimumHeight(150)
         layout.addWidget(self.lbl_etape)
-        bouton = QPushButton("Annuler")
-        bouton.clicked.connect(self.reject)
-        layout.addWidget(bouton, alignment=Qt.AlignRight)
+        self.bouton = QPushButton("Annuler")
+        self.bouton.clicked.connect(self.reject)
+        layout.addWidget(self.bouton, alignment=Qt.AlignRight)
         self.afficher()
         self.minuteur = QTimer(self)
         self.minuteur.timeout.connect(self.observer)
@@ -5790,6 +5833,8 @@ class FenetreReperage(QDialog):
     def afficher(self):
         couleur, texte = self.TEXTES[self.reperage.etape]
         self.lbl_etape.setText(texte)
+        self.bouton.setText("Fermer" if self.reperage.etape in (
+            "recommencer", "erreur_source", "plusieurs") else "Annuler")
         self.lbl_etape.setStyleSheet(f"font-size: 15px; font-weight: bold; color: {couleur};")
 
     def observer(self):
@@ -5884,8 +5929,8 @@ class FenetreDestination(QDialog):
         QMessageBox.warning(
             self, "Disque à sauver débranché",
             "Le disque à sauver a été débranché.\n\n"
-            "Rebranchez-le, cliquez sur « Rafraîchir », sélectionnez-le à nouveau,\n"
-            "puis recommencez le choix de la destination.")
+            "S'il ne l'est pas déjà, rebranchez-le. Cliquez ensuite sur « Rafraîchir »,\n"
+            "sélectionnez-le, puis recommencez le choix de la destination.")
         self.reject()
 
     def exec_(self):
@@ -5945,23 +5990,31 @@ class FenetreDestination(QDialog):
         if fenetre.reperage.source_debranchee:
             self.abandonner_source_debranchee()
             return
+        if not trouve:
+            self.charger()
+            return
         blocs = lister_blocs()
-        serie_avant = serie_peripherique(fenetre.reperage.parti, blocs_avant)
-        serie_apres = serie_peripherique(trouve, blocs)
-        if trouve and serie_avant and serie_apres and serie_avant != serie_apres:
+        parti = fenetre.reperage.parti
+        avant = identite_affichee(parti, blocs_avant) if parti else None
+        apres = identite_affichee(trouve, blocs)
+        if avant and avant != apres:
             self.charger()
             self.lbl_info.setText(
-                f"⚠ Vous avez rebranché un AUTRE disque (S/N {serie_apres}) que celui "
-                f"débranché (S/N {serie_avant}). Choisissez vous-même dans la liste.")
+                f"⚠ Vous avez rebranché un AUTRE disque que celui débranché.\n"
+                f"Débranché : {avant}\nRebranché : {apres or 'inconnu'}\n"
+                "Choisissez vous-même dans la liste.")
+            return
+        if parti and not serie_peripherique(trouve, blocs):
+            # Modèle et taille identiques, mais rien ne prouve que c'est lui.
+            self.charger()
+            self.lbl_info.setText(
+                f"Ce disque vient d'être rebranché : {apres}.\nSon adaptateur ne donne pas "
+                "de numéro de série : si c'est bien le vôtre, sélectionnez-le dans la liste.")
             return
         self.charger(trouve)
         if trouve:
             if self.liste.selectedItems():
-                doute = fenetre.reperage.parti and not (serie_avant and serie_apres)
-                self.lbl_info.setText(
-                    "C'est celui-ci : il est sélectionné dans la liste."
-                    + (" Son adaptateur ne donne pas de numéro de série : vérifiez que "
-                       "c'est bien le disque que vous venez de rebrancher." if doute else ""))
+                self.lbl_info.setText("C'est celui-ci : il est sélectionné dans la liste.")
             elif any(self.liste.item(i).data(Qt.UserRole).get("cle_live")
                      and self.liste.item(i).data(Qt.UserRole)["disque"] == trouve
                      for i in range(self.liste.count())):
@@ -6715,7 +6768,7 @@ class KClonageWindow(DialogueAvecNettoyage):
                 QMessageBox.critical(
                     self, "Opération interdite",
                     f"{dst} contient le système actif ou le support de démarrage "
-                    "(clé Live).\nClonage refusé."
+                    "(clé Live),\nou KareDiag n'a pas pu vérifier le contraire.\nClonage refusé."
                 )
                 return
         else:
@@ -8440,7 +8493,7 @@ class KDiskApp(QMainWindow):
             QMessageBox.critical(
                 self, "Opération interdite",
                 f"{disque} contient le système actif ou le support de démarrage "
-                "(clé Live).\n"
+                "(clé Live),\nou KareDiag n'a pas pu vérifier le contraire.\n"
                 "Cette opération destructrice est refusée."
             )
             return False
