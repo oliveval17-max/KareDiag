@@ -593,12 +593,23 @@ class TestZones(unittest.TestCase):
                 q.return_value = QMessageBox.Yes
                 f.lancer_sauvetage()
             self.assertEqual(len([n for n in os.listdir(auto) if n.endswith(".jpg")]), 3)
-            # Même disque (autre partition) : alerte, « Non » par défaut.
+            # Même disque (autre partition) : interdit, sans question ni dossier créé.
+            avant = sorted(os.listdir(dest))
+            f.dossier_auto = os.path.join(dest, "Autre")
+            f.txt_destination.setText(f.dossier_auto)
             with mock.patch.object(kd, "disques_du_chemin", lambda c: {"/dev/s"}), \
+                    mock.patch.object(QMessageBox, "critical") as critique, \
+                    mock.patch.object(QMessageBox, "question") as q:
+                f.lancer_sauvetage()
+            self.assertIn("MÊME DISQUE", critique.call_args[0][2])
+            self.assertEqual(q.call_count, 0)
+            self.assertEqual(sorted(os.listdir(dest)), avant)
+            # Disques non identifiables : question, « Non » par défaut.
+            with mock.patch.object(kd, "disques_du_chemin", lambda c: set()), \
                     mock.patch.object(QMessageBox, "question", return_value=QMessageBox.No) as q:
                 f.lancer_sauvetage()
-                self.assertIn("MÊME DISQUE", q.call_args[0][2])
-                self.assertEqual(q.call_args[0][4], QMessageBox.No)
+            self.assertIn("n'a pas pu vérifier", q.call_args[0][2])
+            self.assertEqual(q.call_args[0][4], QMessageBox.No)
             # Dossier racine de la source elle-même : refusé (ne l'était pas).
             f.txt_destination.setText(source)
             with mock.patch.object(QMessageBox, "critical") as critique:
@@ -617,6 +628,12 @@ class TestZones(unittest.TestCase):
     def sauvetage(self, dossier, nombre, taille):
         source = os.path.join(dossier, "src")
         dest = os.path.join(dossier, "dst")
+        # Deux dossiers temporaires du même disque : on simule deux disques.
+        simulation = mock.patch.object(
+            kd, "disques_du_chemin",
+            lambda c: {"/dev/kd-source"} if c.startswith(source) else {"/dev/kd-dest"})
+        simulation.start()
+        self.addCleanup(simulation.stop)
         os.makedirs(source)
         os.makedirs(dest)
         f = kd.KSauvetageWindow()

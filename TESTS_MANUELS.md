@@ -246,3 +246,6 @@ Lecture SMART sur un disque en veille, puis surveillance à 1 s.
    disque **source**. **Attendu** : « STOP », puis retour à la Zone 17. Après
    « Rafraîchir », la source n'est jamais proposée comme destination, même si
    son nom a changé (`sda` devenu `sdc`).
+3. Zone 17, « Parcourir (avancé) » : choisissez comme destination une autre
+   partition du disque source. **Attendu** : « Opération interdite : même
+   disque », rien n'est copié.

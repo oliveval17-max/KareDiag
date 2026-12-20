@@ -53,7 +53,7 @@ from PyQt5.QtGui import (QColor, QBrush, QIcon, QPixmap, QPainter, QPen,
                          QFont, QPainterPath, QTextCursor)
 
 NOM_APPLICATION = "KareDiag"
-VERSION_APPLICATION = "8.8.5"
+VERSION_APPLICATION = "8.8.6"
 
 
 # ============================================================
@@ -7574,20 +7574,27 @@ class KSauvetageWindow(DialogueAvecNettoyage):
         def nommer(disques, defaut):
             return "\n".join(description_peripherique(d, blocs) for d in sorted(disques)) or defaut
 
-        meme_disque = ("\n⚠ C'est LE MÊME DISQUE : s'il est fatigué, écrire dessus peut "
-                       "l'achever.\nChoisissez de préférence un autre disque.\n"
-                       if source & cible else "")
+        if source & cible:
+            QMessageBox.critical(
+                self, "Opération interdite : même disque",
+                "La destination se trouve sur LE MÊME DISQUE que les fichiers à sauver,\n"
+                f"même si c'est une autre partition :\n\n{nommer(source & cible, racine)}\n\n"
+                "Écrire sur un disque fatigué peut l'achever, et s'il tombe en panne\n"
+                "vous perdriez aussi la copie.\n\n"
+                "Cliquez sur « Choisir le disque... » et prenez un AUTRE disque.")
+            return
+        doute = ""
         if not source or not cible:
-            meme_disque = ("\n⚠ KareDiag n'a pas pu vérifier que ce sont deux disques "
-                           "différents.\nVérifiez-le vous-même avant de continuer.\n")
+            doute = ("\n⚠ KareDiag n'a pas pu vérifier que ce sont deux disques "
+                     "différents.\nVérifiez-le vous-même avant de continuer.\n")
         reponse = QMessageBox.question(
             self, "Lancer la copie ?",
             f"Copier {len(copies)} fichier(s) ({taille_humaine(total_octets)})\n\n"
             f"DEPUIS :\n{nommer(source, racine)}\n\n"
             f"VERS :\n{nommer(cible, existant)}\n"
-            f"dossier : {dest}\n{meme_disque}\nLancer la copie ?",
+            f"dossier : {dest}\n{doute}\nLancer la copie ?",
             QMessageBox.Yes | QMessageBox.No,
-            QMessageBox.No if meme_disque else QMessageBox.Yes)
+            QMessageBox.No if doute else QMessageBox.Yes)
         if reponse != QMessageBox.Yes:
             return
         if dest != existant:
