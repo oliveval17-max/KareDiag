@@ -211,6 +211,63 @@ class TestZones(unittest.TestCase):
             self.assertEqual(critique.call_count, 0)
         f.close()
 
+    def test_adaptateur_usb_inconnu(self):
+        """Realtek RTL9201 : smartctl exige « -d sat » (cas réel)."""
+        REFUS = ("smartctl 7.4\n/dev/kdA: Unknown USB bridge [0x0bda:0x9201 (0x22e0)]\n"
+                 "Please specify device type with the -d option.\n")
+        commandes = []
+        types_ok = {"sat"}
+
+        def faux_run(args, **kw):
+            commandes.append(args)
+            if "-d" not in args:
+                return subprocess.CompletedProcess(args, 1, REFUS, "")
+            if args[args.index("-d") + 1] not in types_ok:
+                return subprocess.CompletedProcess(args, 2, "INQUIRY failed", "")
+            sortie = "Serial Number:    X123\n"
+            if "-t" in args:
+                sortie = "Testing has begun.\nPlease wait 120 minutes for test"
+            elif "-X" in args:
+                sortie = "Self-testing aborted!"
+            return subprocess.CompletedProcess(args, 0, sortie, "")
+
+        f = kd.KDiskApp()
+        f.combo_disks.clear()
+        f.combo_disks.addItem("/dev/kdA - TOSHIBA HDWD110 (HDD SATA) [S/N: X123] - 1T", "/dev/kdA")
+        with mock.patch.object(kd.subprocess, "run", faux_run), \
+                mock.patch.object(kd, "est_root", lambda: True), \
+                mock.patch.object(kd.shutil, "which", lambda n: "/bin/" + n), \
+                mock.patch.object(QMessageBox, "question", return_value=QMessageBox.Yes) as question, \
+                mock.patch.object(QMessageBox, "information"), \
+                mock.patch.object(QMessageBox, "critical") as critique:
+            f.executer_action_smart("extended")
+            self.assertIn(["smartctl", "-d", "sat", "-t", "long", "/dev/kdA"], commandes)
+            self.assertIn("TOSHIBA HDWD110 [S/N: X123]", f.lbl_tests_smart.text())
+            f.arreter_test_smart()
+            self.assertIn(["smartctl", "-d", "sat", "-X", "/dev/kdA"], commandes)
+            self.assertEqual(critique.call_count, 0)
+
+            # Formater un disque en test : prévenir, puis arrêter le test.
+            f.executer_action_smart("extended")
+            commandes.clear()
+            question.return_value = QMessageBox.No
+            with mock.patch.object(kd, "device_contient_systeme", lambda d: False):
+                f.lancer_formatage()
+            self.assertIn("Un test SMART est en cours", question.call_args[0][2])
+            self.assertEqual(commandes, [])  # « Non » ne touche à rien
+            self.assertTrue(f.liberer_du_test_smart("/dev/kdA"))
+            self.assertFalse(f.test_smart_en_cours("/dev/kdA"))
+
+            # Aucun type ne convient : jamais de faux « test lancé ».
+            types_ok.clear()
+            f.tests_smart.clear()
+            f.executer_action_smart("extended")
+            self.assertEqual(f.tests_smart, {})
+            self.assertIn("n'est pas reconnu", critique.call_args[0][2])
+            f.afficher_rapport("hdd")
+            self.assertEqual(critique.call_count, 2)
+        f.close()
+
     def sauvetage(self, dossier, nombre, taille):
         source = os.path.join(dossier, "src")
         dest = os.path.join(dossier, "dst")

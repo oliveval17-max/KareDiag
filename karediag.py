@@ -51,7 +51,7 @@ from PyQt5.QtGui import (QColor, QBrush, QIcon, QPixmap, QPainter, QPen,
                          QFont, QPainterPath, QTextCursor)
 
 NOM_APPLICATION = "KareDiag"
-VERSION_APPLICATION = "8.8.0"
+VERSION_APPLICATION = "8.8.1"
 
 
 # ============================================================
@@ -2229,12 +2229,58 @@ def audit_run_cmd(command, timeout=10):
         return False, "", str(e)
 
 
+# Adaptateurs USB absents de la base de smartctl (ex. Realtek RTL9201 avec
+# smartmontools 7.4) : il refuse de répondre tant qu'on ne précise pas le type.
+MOTIF_TYPE_SMART_INCONNU = re.compile(
+    r"Unknown USB bridge|specify device type with the -d option")
+TYPES_SMART_A_ESSAYER = ("sat", "sntrealtek")
+
+
+def smartctl(options, disque, timeout=None):
+    """Lance « smartctl <options> <disque> » et renvoie le résultat.
+
+    Si l'adaptateur USB est inconnu, cherche le type qui permet d'identifier
+    le disque (simple lecture), puis relance la commande avec ce type. Le
+    premier essai n'a alors rien fait : aucun test n'est lancé deux fois.
+    """
+    base = prefixe_privilege() + ["smartctl"]
+
+    def lancer(args):
+        return subprocess.run(base + args + [disque], capture_output=True,
+                              text=True, timeout=timeout)
+
+    res = lancer(list(options))
+    if not MOTIF_TYPE_SMART_INCONNU.search((res.stdout or "") + (res.stderr or "")):
+        return res
+    for type_disque in TYPES_SMART_A_ESSAYER:
+        identite = lancer(["-d", type_disque, "-i"])
+        if re.search(r"^Serial Number:\s*\S", identite.stdout or "", re.MULTILINE):
+            return lancer(["-d", type_disque] + list(options))
+    return res
+
+
+def erreur_smart(res):
+    """Message si smartctl n'a pas pu parler au disque, sinon None. Son code
+    de retour ne suffit pas : il est aussi non nul pour un disque usé."""
+    sortie = (res.stdout or "") + (res.stderr or "")
+    if MOTIF_TYPE_SMART_INCONNU.search(sortie):
+        return ("L'adaptateur USB de ce disque n'est pas reconnu par smartctl : "
+                "SMART inaccessible.\nEssayez le disque sur un autre "
+                "emplacement, un autre boîtier ou en SATA direct.\n\n" + sortie.strip())
+    if not (res.stdout or "").strip():
+        return sortie.strip() or "smartctl n'a retourné aucune donnée pour ce disque."
+    return None
+
+
 def audit_smart_status(disque):
     if not disque:
         return "Non vérifié (aucun disque sélectionné dans KareDiag)"
     if not shutil.which("smartctl"):
         return "Inconnu (smartmontools non installé)"
-    ok, out, err = audit_run_cmd(prefixe_privilege() + ["smartctl", "-H", disque])
+    try:
+        out = smartctl(["-H"], disque, timeout=15).stdout or ""
+    except Exception:
+        out = ""
     if "PASSED" in out:
         return "PASSED"
     if "FAILED" in out:
@@ -7468,10 +7514,13 @@ class KDiskApp(QMainWindow):
 
         confirmation = QMessageBox.question(
             self, "Confirmation critique",
-            f"Êtes-vous SÛR de vouloir supprimer TOUTES les partitions de {disque} ?",
+            f"Êtes-vous SÛR de vouloir supprimer TOUTES les partitions de {disque} ?"
+            + self.avertissement_test_smart(disque),
             QMessageBox.Yes | QMessageBox.No, QMessageBox.No
         )
         if confirmation == QMessageBox.Yes:
+            if not self.liberer_du_test_smart(disque):
+                return
             erreurs = self.demonter_partitions(disque)
             if erreurs:
                 QMessageBox.critical(
@@ -7553,10 +7602,13 @@ class KDiskApp(QMainWindow):
             self, "Confirmation de formatage",
             f"Voulez-vous vraiment formater {disque} en {format_choisi} ?\n\n"
             "Attention : tout le disque sera effacé, puis une table de partitions GPT\n"
-            "et une partition unique recouvrant tout le disque seront créées.",
+            "et une partition unique recouvrant tout le disque seront créées."
+            + self.avertissement_test_smart(disque),
             QMessageBox.Yes | QMessageBox.No, QMessageBox.No
         )
         if confirmation == QMessageBox.Yes:
+            if not self.liberer_du_test_smart(disque):
+                return
             try:
                 erreurs = self.demonter_partitions(disque)
                 if erreurs:
@@ -7649,13 +7701,9 @@ class KDiskApp(QMainWindow):
 
         try:
             if action == "read":
-                cmd = prefixe_privilege() + ["smartctl", "-A", disque]
-                res = executer_commande(cmd, capture_output=True, text=True)
-                if not res.stdout:
-                    QMessageBox.critical(
-                        self, "Erreur SMART",
-                        res.stderr or "smartctl n'a retourné aucune donnée pour ce disque."
-                    )
+                res = en_arriere_plan(smartctl, ["-A"], disque)
+                if erreur_smart(res):
+                    QMessageBox.critical(self, "Erreur SMART", erreur_smart(res))
                     return
                 self.ouvrir_fenetre_rapport(f"Lecture SMART - {disque}", res.stdout)
             elif action == "quick":
@@ -7672,9 +7720,7 @@ class KDiskApp(QMainWindow):
         return valeur_defaut_minutes
 
     def lancer_test_smart(self, disque, option, type_test, duree_defaut):
-        res = executer_commande(
-            prefixe_privilege() + ["smartctl", "-t", option, disque],
-            capture_output=True, text=True)
+        res = en_arriere_plan(smartctl, ["-t", option], disque)
         sortie = (res.stdout or "") + (res.stderr or "")
         if "has begun" in sortie:
             self.suivre_test_smart(
@@ -7698,12 +7744,17 @@ class KDiskApp(QMainWindow):
             QMessageBox.critical(
                 self, "Erreur SMART",
                 f"Le test n'a pas démarré sur {disque}.\n\n"
-                + (sortie.strip() or "smartctl n'a rien répondu."))
+                + (erreur_smart(res) or sortie.strip()))
 
     def nom_disque(self, disque):
-        """« /dev/sdb - WDC WD10EZEX » : de quoi distinguer deux disques."""
+        """« /dev/sdb - WDC WD10EZEX [S/N: ...] » : le numéro de série
+        distingue deux disques du même modèle."""
         idx = self.combo_disks.findData(disque)
-        return self.combo_disks.itemText(idx).split(" (")[0] if idx >= 0 else disque
+        if idx < 0:
+            return disque
+        texte = self.combo_disks.itemText(idx)
+        serie = re.search(r"\[S/N: [^\]]*\]", texte)
+        return texte.split(" (")[0] + (f" {serie.group(0)}" if serie else "")
 
     def suivre_test_smart(self, disque, type_test, minutes):
         fin = None if minutes is None else time.monotonic() + minutes * 60
@@ -7714,6 +7765,41 @@ class KDiskApp(QMainWindow):
         }
         self.timer_decompte.start(1000)
         self.afficher_tests_smart()
+
+    def abandonner_test_smart(self, disque):
+        """Arrête le test du disque ; renvoie un message d'erreur ou None."""
+        try:
+            res = en_arriere_plan(smartctl, ["-X"], disque)
+        except Exception as e:
+            return str(e)
+        sortie = (res.stdout or "") + (res.stderr or "")
+        if "aborted" not in sortie.lower():
+            return erreur_smart(res) or sortie.strip()
+        if disque in self.tests_smart:
+            self.tests_smart[disque]["etat"] = "arrete"
+            self.afficher_tests_smart()
+        return None
+
+    def avertissement_test_smart(self, disque):
+        if not self.test_smart_en_cours(disque):
+            return ""
+        return ("\n\n⚠ Un test SMART est en cours sur ce disque : "
+                "il sera arrêté avant de continuer.")
+
+    def liberer_du_test_smart(self, disque):
+        """Arrête le test SMART avant une opération destructrice. Renvoie
+        faux (et prévient) s'il n'a pas pu être arrêté."""
+        if not self.test_smart_en_cours(disque):
+            return True
+        erreur = self.abandonner_test_smart(disque)
+        if erreur:
+            QMessageBox.critical(
+                self, "Opération annulée",
+                f"Le test SMART de {disque} n'a pas pu être arrêté :\n{erreur}")
+        return not erreur
+
+    def test_smart_en_cours(self, disque):
+        return self.tests_smart.get(disque, {}).get("etat") == "en_cours"
 
     def arreter_test_smart(self):
         disque = self.extraire_chemin_disque()
@@ -7731,23 +7817,12 @@ class KDiskApp(QMainWindow):
             QMessageBox.Yes | QMessageBox.No, QMessageBox.No)
         if reponse != QMessageBox.Yes:
             return
-        try:
-            res = executer_commande(
-                prefixe_privilege() + ["smartctl", "-X", disque],
-                capture_output=True, text=True)
-        except Exception as e:
-            QMessageBox.critical(self, "Erreur", f"Impossible d'arrêter le test :\n{e}")
-            return
-        sortie = (res.stdout or "") + (res.stderr or "")
-        if "aborted" not in sortie.lower():
+        erreur = self.abandonner_test_smart(disque)
+        if erreur:
             QMessageBox.critical(
                 self, "Arrêt impossible",
-                f"Le test n'a pas pu être arrêté sur {nom}.\n\n"
-                + (sortie.strip() or "smartctl n'a rien répondu."))
+                f"Le test n'a pas pu être arrêté sur {nom}.\n\n{erreur}")
             return
-        if disque in self.tests_smart:
-            self.tests_smart[disque]["etat"] = "arrete"
-            self.afficher_tests_smart()
         QMessageBox.information(
             self, "Arrêt demandé", f"Plus aucun test SMART en cours sur {nom}.")
 
@@ -7765,9 +7840,8 @@ class KDiskApp(QMainWindow):
         for disque, test in en_cours.items():
             if maintenant >= test["prochain_releve"]:
                 test["prochain_releve"] = maintenant + 60
-                fil = FilDeFond(lambda d=disque: subprocess.run(
-                    ["smartctl", "-j", "-i", "-c", "-l", "selftest", d],
-                    capture_output=True, text=True, timeout=10).stdout)
+                fil = FilDeFond(lambda d=disque: smartctl(
+                    ["-j", "-i", "-c", "-l", "selftest"], d, timeout=10).stdout)
                 self.fil_smart = fil
                 self.releve_smart = test
                 fil.finished.connect(self.releve_smart_termine)
@@ -7818,15 +7892,10 @@ class KDiskApp(QMainWindow):
             return
 
         try:
-            cmd = prefixe_privilege() + ["smartctl", "-a", disque]
-            res = executer_commande(cmd, capture_output=True, text=True)
+            res = en_arriere_plan(smartctl, ["-a"], disque)
             brut = res.stdout
-
-            if not brut:
-                QMessageBox.critical(
-                    self, "Erreur SMART",
-                    res.stderr or "smartctl n'a retourné aucune donnée pour ce disque."
-                )
+            if erreur_smart(res):
+                QMessageBox.critical(self, "Erreur SMART", erreur_smart(res))
                 return
 
             if type_rapport == "general":
@@ -7857,8 +7926,7 @@ class KDiskApp(QMainWindow):
 
             elif type_rapport == "redige":
                 titre = f"Rapport Rédigé d'Analyse - {disque}"
-                cmd_health = prefixe_privilege() + ["smartctl", "-H", disque]
-                res_health = executer_commande(cmd_health, capture_output=True, text=True)
+                res_health = en_arriere_plan(smartctl, ["-H"], disque)
 
                 etat_sante = "Inconnu"
                 if "PASSED" in res_health.stdout:
