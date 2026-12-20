@@ -1,0 +1,872 @@
+#!/usr/bin/env python3
+"""Tests de réactivité de l'interface (PyQt5 requis, aucun matériel touché).
+
+Un « battement » de 20 ms tourne dans le fil de l'interface : le plus long
+silence mesuré est la durée pendant laquelle la fenêtre était figée.
+À lancer à la main : python3 tests/test_avec_gui.py
+"""
+
+import json
+import os
+import subprocess
+import sys
+import tempfile
+import time
+import unittest
+from unittest import mock
+
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
+try:
+    from PyQt5.QtCore import QObject, QProcess, QTimer, Qt, QThread
+    from PyQt5.QtTest import QTest
+    from PyQt5.QtWidgets import (QApplication, QDialog, QInputDialog, QMessageBox,
+                                 QPushButton, QWidget)
+except ImportError:
+    print("PyQt5 absent : tests d'interface ignorés.")
+    sys.exit(0)
+
+import karediag as kd  # noqa: E402
+
+app = QApplication.instance() or QApplication([])
+GEL_MAX = 0.4
+# Aucun test ne doit attendre une saisie : nom de disque accepté tel quel.
+QInputDialog.getText = staticmethod(lambda *a: (a[4] if len(a) > 4 else "", True))
+
+
+class Battement(QObject):
+    def __enter__(self):
+        self.dernier = time.monotonic()
+        self.silence = 0.0
+        self.minuteur = QTimer()
+        self.minuteur.timeout.connect(self.battre)
+        self.minuteur.start(20)
+        return self
+
+    def battre(self):
+        maintenant = time.monotonic()
+        self.silence = max(self.silence, maintenant - self.dernier)
+        self.dernier = maintenant
+
+    def __exit__(self, *_):
+        self.battre()
+        self.minuteur.stop()
+
+
+def attendre(condition, delai=10):
+    fin = time.monotonic() + delai
+    while not condition() and time.monotonic() < fin:
+        app.processEvents()
+        time.sleep(0.005)
+    return condition()
+
+
+class TestArrierePlan(unittest.TestCase):
+    def test_commande_longue_ne_fige_pas(self):
+        with Battement() as b:
+            r = kd.executer_commande(["sh", "-c", "sleep 1.5; echo ok"],
+                                     capture_output=True, text=True)
+        self.assertEqual((r.returncode, r.stdout), (0, "ok\n"))
+        self.assertLess(b.silence, GEL_MAX)
+
+    def test_erreurs_transmises(self):
+        with self.assertRaises(FileNotFoundError):
+            kd.executer_commande(["commande-inexistante-kd"])
+        with self.assertRaises(subprocess.TimeoutExpired):
+            kd.executer_commande(["sleep", "5"], timeout=0.2)
+        self.assertIsNone(QApplication.overrideCursor())
+
+    def test_clic_et_fermeture_ignores_puis_retablis(self):
+        fenetre = QWidget()
+        bouton = QPushButton("x", fenetre)
+        clics = []
+        bouton.clicked.connect(lambda: clics.append(1))
+        fenetre.show()
+        QTimer.singleShot(150, lambda: QTest.mouseClick(bouton, Qt.LeftButton))
+        QTimer.singleShot(200, fenetre.close)
+        kd.executer_commande(["sleep", "0.6"])
+        self.assertEqual(clics, [])
+        self.assertTrue(fenetre.isVisible())
+        QTest.mouseClick(bouton, Qt.LeftButton)
+        self.assertEqual(clics, [1])
+        fenetre.close()
+        self.assertFalse(fenetre.isVisible())
+
+    def test_boite_ouverte_pendant_l_attente_reste_utilisable(self):
+        fermee = []
+
+        def ouvrir():
+            boite = QMessageBox()
+            bouton = boite.addButton(QMessageBox.Ok)
+            QTimer.singleShot(100, lambda: QTest.mouseClick(bouton, Qt.LeftButton))
+            QTimer.singleShot(1500, lambda: boite.done(0))  # secours si bloquée
+            boite.exec_()
+            fermee.append(boite.clickedButton() is bouton)
+
+        QTimer.singleShot(50, ouvrir)
+        kd.executer_commande(["sleep", "0.8"])
+        self.assertTrue(attendre(lambda: fermee, 3))
+        self.assertEqual(fermee, [True])
+
+    def test_messages_affiches_dans_le_fil_de_l_interface(self):
+        recus = []
+
+        def travail(log_fn):
+            for i in range(5):
+                log_fn(i)
+
+        kd.en_arriere_plan(travail, log_fn=lambda m: recus.append(
+            (m, QThread.currentThread() == app.thread())))
+        self.assertEqual(recus, [(i, True) for i in range(5)])
+
+
+class TestZones(unittest.TestCase):
+    def test_formatage_et_suppression_sans_gel(self):
+        fenetre = kd.KDiskApp()
+        fenetre.combo_disks.clear()
+        fenetre.combo_disks.addItem("factice", "/dev/kd-factice")
+        fenetre.show()
+        vrai_run = subprocess.run
+        lancees = []
+
+        def faux_run(args, **kw):
+            lancees.append(args)
+            if "bash" in args:  # jamais de vraie commande destructive
+                return vrai_run(["sleep", "1.5"], **kw)
+            return vrai_run(["true"], **kw)
+
+        with mock.patch.object(kd.subprocess, "run", faux_run), \
+                mock.patch.object(kd, "device_contient_systeme", lambda d: False), \
+                mock.patch.object(kd.shutil, "which", lambda n: "/bin/" + n), \
+                mock.patch.object(QMessageBox, "question", return_value=QMessageBox.Yes), \
+                mock.patch.object(QMessageBox, "information") as info, \
+                mock.patch.object(QMessageBox, "critical") as critique:
+            for action in (fenetre.lancer_formatage, fenetre.supprimer_partitions):
+                fenetre.combo_disks.clear()
+                fenetre.combo_disks.addItem("factice", "/dev/kd-factice")
+                with Battement() as b:
+                    action()
+                self.assertLess(b.silence, GEL_MAX)
+        self.assertEqual(critique.call_count, 0, critique.call_args)
+        self.assertEqual(info.call_count, 2)
+        self.assertEqual(sum("bash" in a for a in lancees), 2)
+        fenetre.close()
+
+    def test_deux_tests_smart_suivis_separement(self):
+        def etat(valeur, serie):
+            return json.dumps({"serial_number": serie, "ata_smart_data":
+                               {"self_test": {"status": {"value": valeur}}}})
+
+        commandes = []
+        etats = {"/dev/kdA": etat(0xF7, "A"), "/dev/kdB": etat(0xF2, "B")}
+        refus = []
+
+        def faux_run(args, **kw):
+            commandes.append(args)
+            disque = args[-1]
+            if "-X" in args:
+                sortie = "Self-testing aborted!"
+            elif "-j" in args:
+                sortie = etats[disque]
+            elif disque in refus:
+                sortie = ("Can't start self-test without aborting current test "
+                          "(70% remaining),\nadd '-t force' option to override")
+            else:
+                minutes = 300 if disque == "/dev/kdA" else 90
+                sortie = f"Testing has begun.\nPlease wait {minutes} minutes for test"
+            return subprocess.CompletedProcess(args, 0, sortie, "")
+
+        f = kd.KDiskApp()
+        f.combo_disks.clear()
+        f.combo_disks.addItem("/dev/kdA - WDC Bleu (HDD SATA) [S/N: A]", "/dev/kdA")
+        f.combo_disks.addItem("/dev/kdB - Seagate (HDD SATA) [S/N: B]", "/dev/kdB")
+        f.show()
+
+        def lignes():
+            return f.lbl_tests_smart.text().split("<br>")
+
+        with mock.patch.object(kd.subprocess, "run", faux_run), \
+                mock.patch.object(kd, "est_root", lambda: True), \
+                mock.patch.object(kd.shutil, "which", lambda n: "/bin/" + n), \
+                mock.patch.object(QMessageBox, "question", return_value=QMessageBox.Yes), \
+                mock.patch.object(QMessageBox, "information"), \
+                mock.patch.object(QMessageBox, "warning") as alerte, \
+                mock.patch.object(QMessageBox, "critical") as critique:
+            f.combo_disks.setCurrentIndex(0)
+            f.executer_action_smart("extended")
+            f.combo_disks.setCurrentIndex(1)
+            f.executer_action_smart("extended")
+            self.assertEqual(len(lignes()), 2)
+            self.assertIn("WDC Bleu", lignes()[0])
+            self.assertIn("environ 4 h 59", lignes()[0])
+            self.assertIn("Seagate", lignes()[1])
+            self.assertIn("environ 1 h 29", lignes()[1])
+
+            # Relancer un test déjà en cours ne remet pas son compteur à zéro.
+            fin = f.tests_smart["/dev/kdB"]["fin"]
+            refus.append("/dev/kdB")
+            f.executer_action_smart("extended")
+            self.assertEqual(alerte.call_count, 1)
+            self.assertEqual(f.tests_smart["/dev/kdB"]["fin"], fin)
+
+            # État réel demandé aux disques.
+            for test in f.tests_smart.values():
+                test["prochain_releve"] = 0
+            self.assertTrue(attendre(
+                lambda: "70 %" in lignes()[0] and "20 %" in lignes()[1]))
+
+            # Arrêt : seulement le disque sélectionné.
+            f.arreter_test_smart()
+            self.assertIn(["smartctl", "-X", "/dev/kdB"], commandes)
+            self.assertIn("arrêté", lignes()[1])
+            self.assertEqual(f.tests_smart["/dev/kdA"]["etat"], "en_cours")
+
+            # Fin réelle, avant la durée annoncée.
+            etats["/dev/kdA"] = etat(0x00, "A")
+            f.tests_smart["/dev/kdA"]["prochain_releve"] = 0
+            self.assertTrue(attendre(lambda: "sans erreur" in lignes()[0]))
+            self.assertTrue(attendre(lambda: not f.timer_decompte.isActive(), 3))
+            self.assertEqual(critique.call_count, 0)
+        f.close()
+
+    def test_adaptateur_usb_inconnu(self):
+        """Realtek RTL9201 : smartctl exige « -d sat » (cas réel)."""
+        REFUS = ("smartctl 7.4\n/dev/kdA: Unknown USB bridge [0x0bda:0x9201 (0x22e0)]\n"
+                 "Please specify device type with the -d option.\n")
+        commandes = []
+        types_ok = {"sat"}
+
+        def faux_run(args, **kw):
+            commandes.append(args)
+            if "-d" not in args:
+                return subprocess.CompletedProcess(args, 1, REFUS, "")
+            if args[args.index("-d") + 1] not in types_ok:
+                return subprocess.CompletedProcess(args, 2, "INQUIRY failed", "")
+            sortie = "Serial Number:    X123\n"
+            if "-t" in args:
+                sortie = "Testing has begun.\nPlease wait 120 minutes for test"
+            elif "-X" in args:
+                sortie = "Self-testing aborted!"
+            return subprocess.CompletedProcess(args, 0, sortie, "")
+
+        f = kd.KDiskApp()
+        f.combo_disks.clear()
+        f.combo_disks.addItem("/dev/kdA - TOSHIBA HDWD110 (HDD SATA) [S/N: X123] - 1T", "/dev/kdA")
+        with mock.patch.object(kd.subprocess, "run", faux_run), \
+                mock.patch.object(kd, "est_root", lambda: True), \
+                mock.patch.object(kd.shutil, "which", lambda n: "/bin/" + n), \
+                mock.patch.object(QMessageBox, "question", return_value=QMessageBox.Yes) as question, \
+                mock.patch.object(QMessageBox, "information"), \
+                mock.patch.object(QMessageBox, "critical") as critique:
+            f.executer_action_smart("extended")
+            self.assertIn(["smartctl", "-d", "sat", "-t", "long", "/dev/kdA"], commandes)
+            self.assertIn("TOSHIBA HDWD110 [S/N: X123]", f.lbl_tests_smart.text())
+            f.arreter_test_smart()
+            self.assertIn(["smartctl", "-d", "sat", "-X", "/dev/kdA"], commandes)
+            self.assertEqual(critique.call_count, 0)
+
+            # Formater un disque en test : prévenir, puis arrêter le test.
+            f.executer_action_smart("extended")
+            commandes.clear()
+            question.return_value = QMessageBox.No
+            with mock.patch.object(kd, "device_contient_systeme", lambda d: False):
+                f.lancer_formatage()
+            self.assertIn("Un test SMART est en cours", question.call_args[0][2])
+            # « Non » ne touche à rien (lsblk ne fait que lire).
+            self.assertEqual([c for c in commandes if c[0] != "lsblk"], [])
+            self.assertTrue(f.liberer_du_test_smart("/dev/kdA"))
+            self.assertFalse(f.test_smart_en_cours("/dev/kdA"))
+
+            # Aucun type ne convient : jamais de faux « test lancé ».
+            types_ok.clear()
+            f.tests_smart.clear()
+            f.executer_action_smart("extended")
+            self.assertEqual(f.tests_smart, {})
+            self.assertIn("n'est pas reconnu", critique.call_args[0][2])
+            f.afficher_rapport("hdd")
+            self.assertEqual(critique.call_count, 2)
+        f.close()
+
+    def test_boutons_en_francais(self):
+        traducteur = kd.BoutonsEnFrancais(app)
+        app.installTranslator(traducteur)
+        try:
+            boite = QMessageBox()
+            boite.setStandardButtons(QMessageBox.Yes | QMessageBox.No | QMessageBox.Cancel)
+            textes = [boite.button(b).text().replace("&", "")
+                      for b in (QMessageBox.Yes, QMessageBox.No, QMessageBox.Cancel)]
+            self.assertEqual(textes, ["Oui", "Non", "Annuler"])
+            boite.setStandardButtons(QMessageBox.Ok)
+            self.assertEqual(boite.button(QMessageBox.Ok).text().replace("&", ""), "OK")
+        finally:
+            app.removeTranslator(traducteur)
+
+    def test_confirmations_nomment_le_disque(self):
+        blocs = [
+            {"nom": "/dev/kdA", "parent": None, "affichage": "/dev/kdA — TOSHIBA [S/N: 111]"},
+            {"nom": "/dev/kdA1", "parent": "/dev/kdA", "affichage": "/dev/kdA1 — partition de /dev/kdA"},
+        ]
+        self.assertIn("S/N: 111", kd.description_peripherique("/dev/kdA", blocs))
+        self.assertIn("S/N: 111", kd.description_peripherique("/dev/kdA1", blocs))
+        self.assertEqual(kd.description_peripherique("/x.img", blocs), "/x.img")
+        f = kd.KDiskApp()
+        f.combo_disks.clear()
+        f.combo_disks.addItem("x", "/dev/kdA")
+        with mock.patch.object(kd, "lister_blocs", lambda: blocs), \
+                mock.patch.object(kd, "device_contient_systeme", lambda d: False), \
+                mock.patch.object(kd.shutil, "which", lambda n: "/bin/" + n), \
+                mock.patch.object(QMessageBox, "question", return_value=QMessageBox.No) as q:
+            f.lancer_formatage()
+            self.assertIn("S/N: 111", q.call_args[0][2])
+            f.supprimer_partitions()
+            self.assertIn("S/N: 111", q.call_args[0][2])
+        f.close()
+
+    def test_progression_du_clonage_hors_du_journal(self):
+        """Sortie réelle de ddrescue 1.29, reçue par morceaux quelconques."""
+        bloc = (
+            "ipos:   {0} MB, non-trimmed:        0 B,   current rate:    192 MB/s\n"
+            "opos:   {0} MB, non-scraped:        0 B,   average rate:    191 MB/s\n"
+            "non-tried:  976456 MB,  bad-sector:        0 B,     error rate:       0 B/s\n"
+            "rescued:   {0} MB,   bad areas:          0,       run time:      1m 27s\n"
+            "pct rescued:    2.37%, read errors:          0, remaining time:      1h 24m\n"
+            "time since last successful read:          0s\n"
+            "Copying non-tried blocks... Pass 1 (forwards)\n")
+        sortie = ("GNU ddrescue 1.29\nPress Ctrl-C to interrupt\nInitial status (read from mapfile)\n"
+                  "rescued: 7103 MB, tried: 0 B, bad-sector: 0 B, bad areas: 0\n"
+                  + "".join(bloc.format(23000 + i) for i in range(50))
+                  + "Interrupted by user")
+        for taille in (7, 100, 100000):
+            suivi = kd.SuiviDdrescue()
+            journal = []
+            for i in range(0, len(sortie), taille):
+                journal += suivi.recevoir(sortie[i:i + taille])
+            journal += suivi.terminer()
+            self.assertEqual(journal, [
+                "GNU ddrescue 1.29", "Initial status (read from mapfile)",
+                "rescued: 7103 MB, tried: 0 B, bad-sector: 0 B, bad areas: 0",
+                "Copying non-tried blocks... Pass 1 (forwards)", "Interrupted by user"])
+            self.assertEqual(suivi.pourcent(), 2.37)
+            for attendu in ("23049 Mo", "192 Mo/s", "191 Mo/s", "1h 24m", "1m 27s"):
+                self.assertIn(attendu, suivi.resume())
+
+    def test_bouton_arreter_un_seul_clic(self):
+        for classe, message in ((kd.KClonageWindow, "Arrêt demandé"),
+                                (kd.KRecuperationWindow, "Arrêt demandé"),
+                                (kd.KOutilsDisquesWindow, "Interruption demandée")):
+            f = classe()
+            f.show()
+            f.process = QProcess(f)
+            f.process.start("sh", ["-c", "trap '' TERM; while :; do sleep 0.1; done"])
+            f.process.waitForStarted()
+            f.btn_arreter.setEnabled(True)
+            QTest.mouseClick(f.btn_arreter, Qt.LeftButton)
+            QTest.mouseClick(f.btn_arreter, Qt.LeftButton)
+            self.assertEqual(f.log_text.toPlainText().count(message), 1, classe.__name__)
+            processus, f.process = f.process, None
+            processus.kill()
+            processus.waitForFinished(2000)
+            f.close()
+
+    def test_erreurs_ddrescue_jamais_perdues(self):
+        """Messages réels de ddrescue, y compris collés à une ligne d'état."""
+        for erreur in ("ddrescue: /dev/sdb: Write error: No space left on device",
+                       "ddrescue: /x: Can't open input file: No such file or directory"):
+            suivi = kd.SuiviDdrescue()
+            self.assertIn(erreur, suivi.recevoir(
+                "ipos: 1 MB, non-trimmed: 0 B, current rate: 1 MB/s\n" + erreur + "\n"))
+            suivi = kd.SuiviDdrescue()
+            journal = suivi.recevoir("time since last successful read:    0s" + erreur + "\n")
+            self.assertTrue(any(erreur in x for x in journal))
+
+    def test_alerte_liaison_usb2(self):
+        with tempfile.TemporaryDirectory() as d:
+            os.makedirs(os.path.join(d, "class/block"))
+            for nom, vitesse in (("lent", "480"), ("rapide", "5000"), ("sata", None)):
+                appareil = os.path.join(d, "devices", nom)
+                bloc = os.path.join(appareil, "host0", "block", nom)
+                os.makedirs(bloc)
+                os.symlink(bloc, os.path.join(d, "class/block", nom))
+                if vitesse:
+                    for fichier, texte in (("speed", vitesse), ("idVendor", "0bda")):
+                        with open(os.path.join(appareil, fichier), "w") as h:
+                            h.write(texte + "\n")
+            self.assertEqual([kd.vitesse_usb("/dev/" + n, d) for n in ("lent", "rapide", "sata")],
+                             [480, 5000, None])
+        with mock.patch.object(kd, "vitesse_usb", {"/dev/a": 5000, "/dev/b": 480}.get):
+            texte = kd.avertissement_usb2(["/dev/a", "/dev/b"], 10 ** 12)
+            self.assertIn("/dev/b : liaison USB 2", texte)
+            self.assertIn("6 h 56 min", texte)
+            self.assertEqual(kd.avertissement_usb2(["/dev/a", "/dev/sata"], 10 ** 12), "")
+
+    LSBLK = {"blockdevices": [
+        {"name": "sda", "path": "/dev/sda", "type": "disk", "size": 10 ** 12, "tran": "usb",
+         "model": "TOSHIBA HDWD110", "serial": "92SZ1D4NS", "children": [
+             {"name": "sda1", "path": "/dev/sda1", "type": "part", "size": 10 ** 12,
+              "fstype": "ext4", "label": "KAREDIAG", "mountpoint": "/media/x/KAREDIAG"}]},
+        {"name": "sdb", "path": "/dev/sdb", "type": "disk", "size": 10 ** 12, "tran": "usb",
+         "model": "TOSHIBA HDWD110", "serial": "Y8NNHG3FS", "children": [
+             {"name": "sdb1", "path": "/dev/sdb1", "type": "part", "size": 10 ** 12,
+              "fstype": "ext4", "label": "KAREDIAG", "mountpoint": None}]},
+        {"name": "nvme0n1", "path": "/dev/nvme0n1", "type": "disk", "size": 10 ** 12, "tran": "nvme",
+         "model": "SSD", "serial": "S1", "children": [
+             {"name": "nvme0n1p1", "path": "/dev/nvme0n1p1", "type": "part", "size": 5 * 10 ** 8,
+              "fstype": "vfat", "mountpoint": "/boot/efi"},
+             {"name": "nvme0n1p2", "path": "/dev/nvme0n1p2", "type": "part", "size": 10 ** 11,
+              "fstype": "ext4", "mountpoint": "/"},
+             {"name": "nvme0n1p3", "path": "/dev/nvme0n1p3", "type": "part", "size": 10 ** 11,
+              "fstype": "ntfs", "mountpoint": None}]},
+        {"name": "sdc", "path": "/dev/sdc", "type": "disk", "size": 10 ** 12, "model": "Swap",
+         "children": [{"name": "sdc1", "path": "/dev/sdc1", "type": "part",
+                       "size": 10 ** 11, "fstype": "swap", "mountpoint": None}]},
+    ]}
+
+    def test_destinations_proposees(self):
+        d = kd.destinations_depuis_lsblk(self.LSBLK, {"/dev/sda"}, "/dev/nvme0n1p2", "/home/x")
+        # Ni la source, ni l'EFI, ni une autre partition du disque système, ni le swap.
+        self.assertEqual([x["dev"] for x in d], ["/dev/sdb1", "/dev/nvme0n1p2"])
+        self.assertEqual(d[1]["point"], "/home/x")
+        self.assertIsNone(d[0]["point"])
+        texte = kd.texte_destination(d[0])
+        for attendu in ("TOSHIBA HDWD110", "(USB)", "Y8NNHG3FS", "pas encore ouvert"):
+            self.assertIn(attendu, texte)
+        # Session Live : la clé de démarrage n'est jamais proposée.
+        live = {"blockdevices": [{"path": "/dev/sdz", "type": "disk", "size": 10 ** 11, "children": [
+            {"path": "/dev/sdz1", "type": "part", "size": 10 ** 10, "fstype": "vfat",
+             "mountpoint": "/run/live/medium"},
+            {"path": "/dev/sdz2", "type": "part", "size": 10 ** 10, "fstype": "ext4",
+             "mountpoint": None}]}]}
+        self.assertEqual(kd.destinations_depuis_lsblk(live, set(), None, "/home/x"), [])
+
+    def test_reperage_debrancher_rebrancher(self):
+        a, b, c = "/dev/sda", "/dev/sdb", "/dev/sdc"
+        reperage = kd.Reperage({a, b}, {a})
+        self.assertEqual(reperage.observer({a, b}), "debrancher")
+        self.assertEqual(reperage.observer({a}), "rebrancher")
+        self.assertEqual(reperage.observer({a}), "rebrancher")
+        self.assertEqual(reperage.observer({a, c}), "trouve")  # revient sous un autre nom
+        self.assertEqual(reperage.trouve, c)
+        # Pas encore branché au départ.
+        reperage = kd.Reperage({a}, {a})
+        self.assertEqual(reperage.observer({a, b}), "trouve")
+        # Le disque à sauver est débranché par erreur, avant ou pendant.
+        reperage = kd.Reperage({a, b}, {a})
+        self.assertEqual(reperage.observer({b}), "erreur_source")
+        self.assertEqual(reperage.observer({a, b}), "recommencer")
+        self.assertIsNone(reperage.trouve)
+        reperage = kd.Reperage({a, b}, {a})
+        reperage.observer({a})
+        self.assertEqual(reperage.observer(set()), "erreur_source")
+        # Deux disques dans le même boîtier.
+        reperage = kd.Reperage({a, b, c}, {a})
+        self.assertEqual(reperage.observer({a}), "plusieurs")
+        self.assertEqual(reperage.observer({a, b, c}), "recommencer")
+        self.assertIsNone(reperage.trouve)
+
+    def test_cle_live_mx_linux_protegee(self):
+        """antiX et MX montent leur clé Live dans /live/boot-dev."""
+        self.assertEqual(kd.points_montage_proteges("/live/boot-dev"), ["/live/boot-dev"])
+        self.assertEqual(kd.points_montage_proteges("/livestock\n/media/x/CLE"), [])
+        live = {"blockdevices": [{"path": "/dev/sdz", "type": "disk", "size": 10 ** 11, "children": [
+            {"path": "/dev/sdz1", "type": "part", "size": 10 ** 11, "fstype": "ext4",
+             "mountpoint": "/live/boot-dev"}]}]}
+        self.assertEqual(kd.destinations_depuis_lsblk(live, set(), None, "/home/x"), [])
+
+    def test_cle_de_demarrage_grisee(self):
+        """Cas réel : clé Zorin branchée, PC démarré sur son système installé."""
+        zorin = {"path": "/dev/sdc", "type": "disk", "size": 16 * 10 ** 9, "tran": "usb",
+                 "model": "STORE N GO", "serial": "1244000000001C2C", "fstype": "iso9660",
+                 "children": [
+                     {"path": "/dev/sdc1", "type": "part", "size": 4 * 10 ** 9, "fstype": "iso9660"},
+                     {"path": "/dev/sdc2", "type": "part", "size": 5 * 10 ** 6, "fstype": "vfat"},
+                     {"path": "/dev/sdc3", "type": "part", "size": 11 * 10 ** 9, "fstype": "ext4",
+                      "label": "writable"}]}
+        donnees = {"blockdevices": [zorin, self.LSBLK["blockdevices"][1]]}
+        d = kd.destinations_depuis_lsblk(donnees, set(), None, "/home/x")
+        self.assertEqual([x["dev"] for x in d], ["/dev/sdb1", "/dev/sdc"])
+        self.assertIn("clé de démarrage Linux", kd.texte_destination(d[1]))
+        # Un nom contenant « live » reste un disque ordinaire (concerts...).
+        concert = {"blockdevices": [{"path": "/dev/sdd", "type": "disk", "size": 10 ** 12, "children": [
+            {"path": "/dev/sdd1", "type": "part", "size": 10 ** 12, "fstype": "ext4",
+             "label": "Concerts-Live"}]}]}
+        self.assertFalse(kd.destinations_depuis_lsblk(concert, set())[0].get("cle_live"))
+        for x in d:
+            x.update(libre=None, lecture_seule=False)
+        with mock.patch.object(kd, "lister_destinations", lambda exclus: d), \
+                mock.patch.object(kd, "disques_sous_jacents", lambda c: {"/dev/sda"}), \
+                mock.patch.object(kd, "signature_disque", lambda n: "1"):
+            f = kd.FenetreDestination(None, "/dev/sda1", "Sauvetage")
+            f.show()
+            app.processEvents()
+            self.assertEqual(f.liste.selectedItems(), [])
+            f.charger("/dev/sdc")
+            self.assertFalse(f.btn_choisir.isEnabled())
+            zone = f.liste.visualItemRect(f.liste.item(1)).center()
+            QTest.mouseClick(f.liste.viewport(), Qt.LeftButton, pos=zone)
+            self.assertFalse(f.btn_choisir.isEnabled())
+            if os.environ.get("KD_CAPTURE"):
+                f.grab().save(os.environ["KD_CAPTURE"])
+            f.close()
+
+    def reperer(self, avant, apres, observations):
+        """Joue « débrancher / rebrancher » ; renvoie la fenêtre de destination."""
+        def blocs(disques):
+            return [{"nom": n, "type": "disk", "parent": None, "taille": 1,
+                     "affichage": f"{n} — M (HDD) [S/N: {serie}] — 1 Go"}
+                    for n, serie in disques.items()]
+
+        def destinations(exclus, disques):
+            return [{"dev": n + "1", "disque": n, "fstype": "ext4", "modele": "M", "serie": serie,
+                     "taille": 1, "etiquette": "", "usb": True, "systeme": False, "point": None,
+                     "libre": None, "lecture_seule": False}
+                    for n, serie in disques.items() if n not in exclus]
+
+        etat = {"disques": avant}
+
+        class FauxReperage:
+            def __init__(self, *_):
+                self.reperage = kd.Reperage(avant, {"/dev/sda"})
+
+            def exec_(self):
+                for presents in observations:
+                    self.reperage.observer(presents)
+                etat["disques"] = apres
+                return QDialog.Accepted if self.reperage.trouve else QDialog.Rejected
+
+        with mock.patch.object(kd, "lister_blocs", lambda: blocs(etat["disques"])), \
+                mock.patch.object(kd, "lister_destinations",
+                                  lambda exclus: destinations(exclus, etat["disques"])), \
+                mock.patch.object(kd, "disques_sous_jacents", lambda c: {"/dev/sda"}), \
+                mock.patch.object(kd, "demonter_orphelins"), \
+                mock.patch.object(kd, "signature_disque", lambda d: etat["disques"].get(d)), \
+                mock.patch.object(kd, "FenetreReperage", FauxReperage), \
+                mock.patch.object(QMessageBox, "warning") as alerte:
+            f = kd.FenetreDestination(None, "/dev/sda1", "Sauvetage")
+            f.reperer()
+            f.alertes = alerte.call_count
+            f.info = f.lbl_info.text()
+            selection = f.liste.selectedItems()
+            f.choisi = selection[0].data(Qt.UserRole)["disque"] if selection else None
+            f.charger()
+            f.proposes = [f.liste.item(i).data(Qt.UserRole)["disque"]
+                          for i in range(f.liste.count())]
+        return f
+
+    def test_reperage_verifie_l_identite(self):
+        a, b, c = "/dev/sda", "/dev/sdb", "/dev/sdc"
+        # Même disque revenu sous un autre nom : sélectionné.
+        f = self.reperer({a: "S", b: "D"}, {a: "S", c: "D"}, [{a}, {a, c}])
+        self.assertEqual(f.choisi, c)
+        # Un autre disque a été branché à la place : signalé, pas sélectionné.
+        f = self.reperer({a: "S", b: "D"}, {a: "S", c: "AUTRE"}, [{a}, {a, c}])
+        self.assertIsNone(f.choisi)
+        # Disque à sauver débranché, revenu sous le nom sdc : jamais proposé.
+        f = self.reperer({a: "S", b: "D"}, {b: "D", c: "S"}, [{b}, {b, c}])
+        self.assertTrue(f.source_debranchee)
+        self.assertEqual(f.alertes, 1)
+        self.assertEqual(f.proposes, [])
+        # Échange plus rapide que deux observations : identité quand même vérifiée.
+        reperage = kd.Reperage({a, b}, {a})
+        self.assertEqual(reperage.observer({a, c}), "trouve")
+        self.assertEqual(reperage.parti, b)
+        f = self.reperer({a: "S", b: "D"}, {a: "S", c: "AUTRE"}, [{a, c}])
+        self.assertIsNone(f.choisi)
+        # Sans numéro de série : jamais sélectionné d'office.
+        for observations in ([{a, c}], [{a}, {a, c}]):
+            f = self.reperer({a: "S", b: "S/N inconnu"}, {a: "S", c: "S/N inconnu"}, observations)
+            self.assertIsNone(f.choisi)
+            self.assertIn("sélectionnez-le", f.info)
+        # Le numéro de série disparaît ou apparaît : identités différentes.
+        f = self.reperer({a: "S", b: "D"}, {a: "S", c: "S/N inconnu"}, [{a}, {a, c}])
+        self.assertIsNone(f.choisi)
+        self.assertIn("AUTRE disque", f.info)
+        # Premier branchement : rien à comparer, sélectionné.
+        f = self.reperer({a: "S"}, {a: "S", c: "S/N inconnu"}, [{a}, {a, c}])
+        self.assertEqual(f.choisi, c)
+
+    def test_source_sans_numero_de_serie_debranchee(self):
+        """Revenue sous un autre nom, elle ne doit jamais être proposée."""
+        sans_serie = [{"dev": "/dev/sdc1", "disque": "/dev/sdc", "fstype": "ext4", "modele": "M",
+                       "serie": "", "taille": 1, "etiquette": "", "usb": True, "systeme": False,
+                       "point": None, "libre": None, "lecture_seule": False}]
+        signatures = {"/dev/sda": "12"}
+        with mock.patch.object(kd, "lister_destinations", lambda exclus: sans_serie), \
+                mock.patch.object(kd, "disques_sous_jacents", lambda c: {"/dev/sda"}), \
+                mock.patch.object(kd, "lister_blocs", lambda: []), \
+                mock.patch.object(kd, "signature_disque", signatures.get), \
+                mock.patch.object(QMessageBox, "warning") as alerte:
+            for apres in ({}, {"/dev/sda": "15"}):  # absente, ou même nom rebranché
+                signatures.clear()
+                signatures["/dev/sda"] = "12"
+                f = kd.FenetreDestination(None, "/dev/sda1", "Sauvetage")
+                f.liste.setCurrentRow(0)
+                signatures.clear()
+                signatures.update(apres)
+                f.valider()
+                self.assertTrue(f.source_debranchee)
+                self.assertIsNone(f.chemin)
+                self.assertEqual(f.liste.count(), 0)
+            # Déjà débranchée à l'ouverture.
+            signatures.clear()
+            f = kd.FenetreDestination(None, "/dev/sda1", "Sauvetage")
+            self.assertEqual(f.exec_(), QDialog.Rejected)
+            self.assertEqual(alerte.call_count, 3)
+
+    def test_support_live_reconnu_sans_son_chemin(self):
+        """Le noyau dit sur quel disque est l'image du système Live."""
+        with tempfile.TemporaryDirectory() as d:
+            os.makedirs(os.path.join(d, "dev/block"))
+            os.makedirs(os.path.join(d, "x/sdz/sdz1"))
+            os.symlink(os.path.join(d, "x/sdz/sdz1"), os.path.join(d, "dev/block/8:17"))
+            def support(racine, numeros, code=0, porteurs=None):
+                sortie = json.dumps({"loopdevices": [{"name": "x", "back-maj:min": n}
+                                                     for n in numeros]})
+
+                def faux_run(args, **kw):
+                    if code is None:
+                        raise FileNotFoundError("losetup")
+                    return subprocess.CompletedProcess(args, code, "" if code else sortie, "")
+
+                with mock.patch.object(kd.subprocess, "run", faux_run), \
+                        mock.patch.object(kd, "type_racine", lambda: racine), \
+                        mock.patch.object(kd, "disques_sous_jacents",
+                                          lambda c: {"/dev/sdz"} if porteurs is None else porteurs):
+                    return kd.disques_support_live(d)
+
+            self.assertEqual(support("overlay", ["8:17", "0:25"]), {"/dev/sdz"})
+            self.assertEqual(support("overlay", ["0:25"]), set())  # tout en mémoire
+            self.assertEqual(support("ext4", []), set())           # système installé
+            # Réserve de Mistral : tout échec doit donner « indéterminable ».
+            self.assertIsNone(support("overlay", ["8:17"], code=1))
+            self.assertIsNone(support("overlay", ["8:17"], code=None))
+            self.assertIsNone(support("overlay", []))
+            self.assertIsNone(support("overlay", ["8:17", ""]))
+            self.assertIsNone(support("overlay", ["8:99"]))
+            self.assertIsNone(support("overlay", ["8:17"], porteurs=set()))
+            self.assertIsNone(support(None, []))
+        self.assertIsNotNone(kd.type_racine())
+        with mock.patch.object(kd, "disques_support_live", lambda: None), \
+                mock.patch.object(kd.subprocess, "run", lambda a, **k:
+                                  subprocess.CompletedProcess(a, 0, "/endroit/inconnu\n", "")):
+            self.assertTrue(kd.device_contient_systeme("/dev/sdz"))
+        with mock.patch.object(kd, "disques_support_live", lambda: {"/dev/sdz"}), \
+                mock.patch.object(kd, "disques_du_chemin", lambda c: {c}), \
+                mock.patch.object(kd.subprocess, "run", lambda a, **k:
+                                  subprocess.CompletedProcess(a, 0, "/endroit/inconnu\n", "")):
+            self.assertTrue(kd.device_contient_systeme("/dev/sdz"))
+            self.assertFalse(kd.device_contient_systeme("/dev/sdb"))
+
+    def test_fenetre_destination(self):
+        with tempfile.TemporaryDirectory() as dossier:
+            base = kd.destinations_depuis_lsblk(self.LSBLK, {"/dev/sda"})
+            base[0].update(libre=None, lecture_seule=False)
+            ro = dict(base[0], disque="/dev/sdd", lecture_seule=True, libre=5, point="/x")
+            ouverts = []
+
+            def ouvrir(d):
+                ouverts.append(d["dev"])
+                return dossier, None
+
+            with mock.patch.object(kd, "lister_destinations", lambda exclus: [ro] + base), \
+                    mock.patch.object(kd, "disques_sous_jacents", lambda c: {"/dev/sda"}), \
+                    mock.patch.object(kd, "signature_disque", lambda d: "1"), \
+                    mock.patch.object(kd, "ouvrir_disque", ouvrir):
+                f = kd.FenetreDestination(None, "/dev/sda1", "Sauvetage")
+                self.assertFalse(f.btn_choisir.isEnabled())
+                f.charger("/dev/sdd")  # lecture seule : pas sélectionnable
+                self.assertFalse(f.btn_choisir.isEnabled())
+                f.charger("/dev/sdb")  # comme après « débrancher / rebrancher »
+                self.assertTrue(f.btn_choisir.isEnabled())
+                f.valider()
+            self.assertEqual(f.result(), QDialog.Accepted)
+            self.assertEqual(ouverts, ["/dev/sdb1"])
+            self.assertTrue(f.automatique)
+            self.assertTrue(os.path.basename(f.chemin).startswith("Sauvetage_20"))
+            self.assertFalse(os.path.exists(f.chemin))  # créé au lancement seulement
+            os.makedirs(os.path.join(f.chemin, "deja"))
+            self.assertTrue(kd.dossier_date(dossier, "Sauvetage").endswith("_2"))
+
+    def test_reperage_bloque_pendant_un_test_smart(self):
+        principale = kd.KDiskApp()
+        principale.tests_smart["/dev/x"] = {"etat": "en_cours"}
+        zone = kd.KSauvetageWindow(principale)
+        with mock.patch.object(kd, "lister_destinations", lambda exclus: []), \
+                mock.patch.object(kd, "signature_disque", lambda d: "1"), \
+                mock.patch.object(kd, "FenetreReperage") as reperage, \
+                mock.patch.object(QMessageBox, "warning") as alerte:
+            f = kd.FenetreDestination(zone, "/dev/sda1", "Sauvetage")
+            f.reperer()
+            self.assertEqual((alerte.call_count, reperage.call_count), (1, 0))
+        principale.tests_smart.clear()
+        zone.close()
+        principale.close()
+
+    def test_sauvetage_dossier_date_et_confirmation(self):
+        with tempfile.TemporaryDirectory() as d:
+            f, source, dest = self.sauvetage(d, 3, 2048)
+            auto = os.path.join(dest, "Sauvetage_test")
+            f.dossier_auto = auto
+            f.txt_destination.setText(auto)
+            self.assertIn("espace libre", f.lbl_resume.text())
+            self.assertNotIn("inconnu", f.lbl_resume.text())
+            with mock.patch.object(QMessageBox, "information"), \
+                    mock.patch.object(kd, "disques_du_chemin",
+                                      lambda c: {"/dev/s"} if c == source else {"/dev/d"}), \
+                    mock.patch.object(QMessageBox, "question", return_value=QMessageBox.No) as q:
+                f.lancer_sauvetage()
+                self.assertFalse(os.path.exists(auto))  # « Non » ne crée rien
+                texte = q.call_args[0][2]
+                for attendu in ("3 fichier(s)", "DEPUIS", "/dev/s", "VERS", "/dev/d", auto):
+                    self.assertIn(attendu, texte)
+                self.assertNotIn("MÊME DISQUE", texte)
+                q.return_value = QMessageBox.Yes
+                f.lancer_sauvetage()
+            self.assertEqual(len([n for n in os.listdir(auto) if n.endswith(".jpg")]), 3)
+            # Même disque (autre partition) : interdit, sans question ni dossier créé.
+            avant = sorted(os.listdir(dest))
+            f.dossier_auto = os.path.join(dest, "Autre")
+            f.txt_destination.setText(f.dossier_auto)
+            with mock.patch.object(kd, "disques_du_chemin", lambda c: {"/dev/s"}), \
+                    mock.patch.object(QMessageBox, "critical") as critique, \
+                    mock.patch.object(QMessageBox, "question") as q:
+                f.lancer_sauvetage()
+            self.assertIn("MÊME DISQUE", critique.call_args[0][2])
+            self.assertEqual(q.call_count, 0)
+            self.assertEqual(sorted(os.listdir(dest)), avant)
+            # Disques non identifiables : question, « Non » par défaut.
+            with mock.patch.object(kd, "disques_du_chemin", lambda c: set()), \
+                    mock.patch.object(QMessageBox, "question", return_value=QMessageBox.No) as q:
+                f.lancer_sauvetage()
+            self.assertIn("n'a pas pu vérifier", q.call_args[0][2])
+            self.assertEqual(q.call_args[0][4], QMessageBox.No)
+            # Dossier racine de la source elle-même : refusé (ne l'était pas).
+            f.txt_destination.setText(source)
+            with mock.patch.object(QMessageBox, "critical") as critique:
+                f.lancer_sauvetage()
+            self.assertEqual(critique.call_count, 1)
+            f.close()
+
+    def test_nom_de_disque(self):
+        n = kd.nettoyer_nom_disque
+        self.assertEqual(n("Sauvegarde été 2026", "ext4"), "Sauvegarde_ete_2")
+        self.assertEqual(n("Photos famille", "FAT32"), "PHOTOS_FAMI")
+        self.assertEqual(n("$(rm -rf /); `x`", "NTFS"), "rm_-rf_x")
+        self.assertEqual(n('-L "a"', "NTFS"), "L_a")
+        self.assertEqual(n("  ", "ext4"), "KAREDIAG")
+
+    def sauvetage(self, dossier, nombre, taille):
+        source = os.path.join(dossier, "src")
+        dest = os.path.join(dossier, "dst")
+        # Deux dossiers temporaires du même disque : on simule deux disques.
+        simulation = mock.patch.object(
+            kd, "disques_du_chemin",
+            lambda c: {"/dev/kd-source"} if c.startswith(source) else {"/dev/kd-dest"})
+        simulation.start()
+        self.addCleanup(simulation.stop)
+        os.makedirs(source)
+        os.makedirs(dest)
+        f = kd.KSauvetageWindow()
+        f.show()
+        f.resultats = []
+        for i in range(nombre):
+            chemin = os.path.join(source, f"f{i}.jpg")
+            with open(chemin, "wb") as h:
+                h.write(os.urandom(1024) * (taille // 1024))
+            f.resultats.append((chemin, taille))
+        f.racine_recherche = source
+        f.txt_destination.setText(dest)
+        return f, source, dest
+
+    def test_sauvetage_complet(self):
+        with tempfile.TemporaryDirectory() as d:
+            f, source, dest = self.sauvetage(d, 300, 200 * 1024)
+            f.resultats.append((os.path.join(source, "disparu.jpg"), 10))
+            with mock.patch.object(QMessageBox, "information"), \
+                    mock.patch.object(QMessageBox, "question", return_value=QMessageBox.Yes), \
+                    Battement() as b:
+                f.lancer_sauvetage()
+            self.assertLess(b.silence, GEL_MAX)
+            for i in range(300):
+                with open(os.path.join(source, f"f{i}.jpg"), "rb") as a, \
+                        open(os.path.join(dest, f"f{i}.jpg"), "rb") as c:
+                    self.assertEqual(a.read(), c.read())
+            self.assertTrue(f.btn_sauver.isEnabled())
+            f.close()
+
+    def test_sauvetage_arret_par_le_bouton(self):
+        with tempfile.TemporaryDirectory() as d:
+            f, _, dest = self.sauvetage(d, 3, 1024)
+            vraie = kd.copier_fichier_par_blocs
+
+            def lente(*a, **k):
+                time.sleep(0.5)
+                return vraie(*a, **k)
+
+            QTimer.singleShot(200, lambda: QTest.mouseClick(f.btn_arreter, Qt.LeftButton))
+            with mock.patch.object(QMessageBox, "information"), \
+                    mock.patch.object(QMessageBox, "question", return_value=QMessageBox.Yes), \
+                    mock.patch.object(kd, "copier_fichier_par_blocs", lente):
+                f.lancer_sauvetage()
+            self.assertIn("interrompu", f.log_text.toPlainText())
+            self.assertNotIn("f2.jpg", os.listdir(dest))
+            f.close()
+
+    def test_capteurs_lents_sans_gel(self):
+        f = kd.KCapteursWindow()
+
+        def lent():
+            time.sleep(1)
+            return [1000.0], [], []
+
+        with mock.patch.object(f, "mesurer_capteurs", lent), Battement() as b:
+            f.basculer_surveillance_capteurs()
+            self.assertTrue(attendre(lambda: f.table_capteurs.rowCount() > 0))
+        self.assertLess(b.silence, GEL_MAX)
+        f.close()
+        self.assertTrue(attendre(lambda: not kd.FilDeFond.actifs))
+
+    def test_outil_bavard(self):
+        """Un outil qui écrit 200 000 lignes ne fige ni ne gonfle le journal."""
+        f = kd.KOutilsDisquesWindow()
+        with Battement() as b:
+            f.lancer_process(["seq", "200000"], "bavard", lourd=True)
+            self.assertTrue(attendre(lambda: f.process is None))
+        self.assertLess(b.silence, GEL_MAX)
+        self.assertIn("200000", f.log_text.toPlainText())
+        self.assertIn("code retour 0", f.log_text.toPlainText())
+        f.close()
+
+    def test_journal_borne_et_rapide(self):
+        f = kd.KOutilsDisquesWindow()
+        f.show()
+        pire = 0
+        for lot in range(60):
+            f.tampon.ajouter("\n".join(f"ligne {lot}-{i}" for i in range(200)))
+            debut = time.monotonic()
+            f.tampon.vider()
+            app.processEvents()
+            pire = max(pire, time.monotonic() - debut)
+        self.assertLess(pire, GEL_MAX)
+        self.assertLess(f.log_text.document().blockCount(),
+                        kd.MAX_LIGNES_JOURNAL * 1.2 + 1)
+        self.assertTrue(f.log_text.toPlainText().endswith("ligne 59-199"))
+        f.close()
+
+    def test_arret_force_ne_tue_pas_l_operation_suivante(self):
+        for classe in (kd.KClonageWindow, kd.KRecuperationWindow):
+            f = classe()
+            ancien, nouveau = QProcess(f), QProcess(f)
+            nouveau.start("sleep", ["5"])
+            nouveau.waitForStarted()
+            f.process = nouveau
+            f.forcer_arret(ancien)
+            self.assertEqual(nouveau.state(), QProcess.Running)
+            f.forcer_arret(nouveau)
+            self.assertTrue(nouveau.waitForFinished(2000))
+            f.process = None
+            f.close()
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)

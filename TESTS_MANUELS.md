@@ -164,7 +164,7 @@ et `findmnt /` montre toujours `rw`.
 Le script de formatage a été réécrit (disque passé en argument). Formatez le
 disque de test en ext4, puis en NTFS, puis en FAT32.
 **Attendu** : « Formatage réussi » à chaque fois, et `lsblk -f /dev/sdX` montre
-une partition avec l'étiquette KAREDIAG.
+une partition portant le nom choisi.
 
 ### D6. Reprise d'un clonage : disques rebranchés, source modifiée (Zone 4)
 Disques de test uniquement (le test 3 écrit sur le disque SOURCE de test).
@@ -181,3 +181,79 @@ Disques de test uniquement (le test 3 écrit sur le disque SOURCE de test).
    Relancez le même clonage.
    **Attendu** : la boîte affiche « ⚠ Le début du disque source a CHANGÉ... »
    et « Repartir de zéro » est le bouton par défaut.
+
+## F. Fluidité pendant les tâches de fond (version 8.8.0)
+
+Disques de test uniquement. Pendant chaque opération : déplacez la fenêtre,
+tapez du texte dans un éditeur, ouvrez une page web.
+
+### F1. Formatage et suppression des partitions (Zone 7) ⚠
+Formatez en ext4, NTFS puis FAT32, puis supprimez les partitions. Essayez de
+fermer KareDiag pendant l'opération.
+**Attendu** : la fenêtre reste dessinée, la fermeture est ignorée jusqu'à la
+fin, puis tout redevient cliquable.
+
+### F2. Clonage Disque → Disque, arrêt et reprise (Zone 4) ⚠
+La ligne « Commande » doit contenir `--odirect`. Refaites D2 et D6 (étapes 1 et 2).
+Pendant le clonage : `watch -n1 "grep -E '^(Dirty|Writeback):' /proc/meminfo"`.
+**Attendu** : ces deux valeurs n'augmentent pas fortement à cause du clonage ; le débit est comparable
+à celui de la 8.7.3 (notez les deux). Arrêtez, reprenez aussitôt et laissez
+tourner plus d'une minute : le clonage repris ne doit pas s'arrêter seul.
+
+### F3. Sauvetage de documents (Zone 17)
+Copiez plusieurs Go, puis recommencez et cliquez **Arrêter** en cours de route.
+**Attendu** : la progression avance, l'arrêt répond, le rapport est écrit.
+
+### F4. SMART (Zone 5) et capteurs (Zone 15)
+Lecture SMART sur un disque en veille, puis surveillance à 1 s.
+**Attendu** : aucune fenêtre grisée « ne répond pas ».
+
+### F5. Deux tests SMART en même temps (Zones 5 et 14)
+1. Lancez un test étendu sur deux disques de test différents.
+   **Attendu** : deux lignes en Zone 14, avec le nom et le modèle de chaque
+   disque. Après une à deux minutes, le pourcentage restant apparaît.
+2. Choisissez un des deux disques en Zone 2, puis « Arrêter le test ».
+   **Attendu** : seul ce disque passe à « arrêté avant la fin ».
+   Contrôle : `sudo smartctl -c /dev/sdX` sur les deux disques.
+
+### F6. Nouveautés de la 8.8.2
+1. Formatez un disque de test en ext4, ouvrez-le, collez-y un fichier.
+   **Attendu** : le collage fonctionne sans commande ni droits administrateur.
+2. Confirmations de formatage, de suppression et de clonage.
+   **Attendu** : modèle et numéro de série affichés, texte lisible, boutons
+   « Oui » et « Non ».
+3. Clonage. **Attendu** : barre de progression fixe au-dessus du journal. Si un
+   disque est branché en USB 2, l'avertissement apparaît avant la confirmation.
+
+### F7. Choix du disque de destination (8.8.4)
+1. Zone 7 : formatez deux disques de test. **Attendu** : un nom est demandé,
+   avec une proposition différente pour chacun.
+2. Zone 17, « Choisir le disque... ». **Attendu** : le disque source n'est pas
+   dans la liste. Un disque démonté y figure et s'ouvre quand on le choisit.
+3. « Je ne reconnais pas mon disque » : débranchez puis rebranchez le disque de
+   destination. **Attendu** : il est retrouvé et sélectionné.
+4. Recommencez en débranchant le disque source (disque de test uniquement).
+   **Attendu** : message « STOP », aucun disque sélectionné.
+5. Lancez la copie. **Attendu** : phrase « DEPUIS ... VERS ... », puis dossier
+   `Sauvetage_<date>` créé, qui vous appartient.
+
+### F8. Corrections après la revue de Mistral (8.8.5)
+1. **Session Live MX Linux** : démarrez sur une clé Live MX, puis refaites C1
+   et C2 (formatage et clonage vers la clé Live).
+   **Attendu** : refus immédiat. Si une confirmation apparaît : **Non**.
+   Zone 17 : la clé Live ne doit pas être proposée comme destination.
+2. Zone 17, « Je ne reconnais pas mon disque » : débranchez puis rebranchez le
+   disque **source**. **Attendu** : « STOP », puis retour à la Zone 17. Après
+   « Rafraîchir », la source n'est jamais proposée comme destination, même si
+   son nom a changé (`sda` devenu `sdc`).
+3. Zone 17, « Parcourir (avancé) » : choisissez comme destination une autre
+   partition du disque source. **Attendu** : « Opération interdite : même
+   disque », rien n'est copié.
+4. Session Live, quelle que soit la distribution : `losetup -l -O NAME,BACK-MAJ:MIN,BACK-FILE`
+   montre l'image du système Live. KareDiag protège le disque qui la porte, même
+   si son point de montage lui est inconnu (8.8.7). Refaites C1 sur chaque
+   nouvelle distribution essayée.
+5. PC démarré sur son système installé, clé Live branchée : en Zones 3 et 17,
+   « Choisir le disque... ». **Attendu** : la clé est grisée, « clé de
+   démarrage Linux : non utilisable ici » (8.8.8). Elle reste formatable en
+   Zone 7.

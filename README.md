@@ -1,6 +1,6 @@
 # 🩺 KareDiag
 
-**KareDiag V-8.7.3** — Logiciel de maintenance, de diagnostic et de sauvetage de disques pour Linux, en un seul fichier Python (`karediag.py`), interface 100 % française à thème sombre.
+**KareDiag V-8.8.9** — Logiciel de maintenance, de diagnostic et de sauvetage de disques pour Linux, en un seul fichier Python (`karediag.py`), interface 100 % française à thème sombre.
 
 *Conception : oliveval17-max avec Mistral Vibe Code et Claude (Anthropic) — optimisé pour Debian et dérivés 🇫🇷*
 
@@ -31,8 +31,9 @@ KareDiag s'adresse au **grand public amateur** : quelqu'un qui veut tenter de r�
 - Un disque monté via un adaptateur USB n'expose pas toujours son état SMART : la lecture peut alors être « inconnue ».
 
 **Limites techniques connues.**
-- Tout le code est dans **un seul fichier** (~7 600 lignes). Son découpage en modules est prévu.
-- Pendant certaines opérations longues (formatage, suppression de partitions, certains tests), **la fenêtre peut sembler figée** : elle travaille. Le déplacement de ces opérations en arrière-plan est envisagé.
+- Tout le code est dans **un seul fichier** (~9 300 lignes). Son découpage en modules est prévu.
+- Pendant une opération à ne pas interrompre (formatage, suppression de partitions, lecture SMART…), la fenêtre reste affichée mais **ignore volontairement les clics et la fermeture**.
+- Le formatage n'affiche pas de pourcentage : sa durée n'est pas prévisible.
 - L'interface utilise **PyQt5**. Un passage à PyQt6 est envisagé à long terme.
 
 Remarques, bugs et idées sont les bienvenus : [ouvrir un ticket](https://github.com/oliveval17-max/KareDiag/issues). Les critiques constructives font progresser le projet.
@@ -56,7 +57,7 @@ Remarques, bugs et idées sont les bienvenus : [ouvrir un ticket](https://github
 | 11 | Vérification des mises à jour et paquets | à la demande | Contrôles APT/DPKG : listes, mises à jour disponibles, paquets brisés et orphelins |
 | 12 | Journal d'exécution direct | non | Journal système en direct (journalctl) : filtres, priorités, colorisation, export |
 | 13 | Détection des signes d'alerte | non | Scan du journal et du matériel : unités en échec, erreurs de disques, OOM, surchauffe, partitions saturées — filtre intelligent des faux positifs Live ISO (casper/live-boot) et des bruits bénins du noyau |
-| 14 | Décompte de temps des opérations | 🔒 | Chrono des tests SMART (durée annoncée) ; pendant un **formatage** : message d'état (en cours / terminé / échoué — durée non prévisible) |
+| 14 | Décompte de temps des opérations | 🔒 | Suivi des tests SMART, **une ligne par disque** (durée annoncée et pourcentage restant donné par le disque) ; pendant un **formatage** : message d'état (en cours / terminé / échoué — durée non prévisible) |
 | 15 | Surveillance capteurs et CPU | non | **Temps réel** : fréquences des cœurs, charge, températures, ventilateurs, tensions (annuaire par puce + `/etc/sensors3.conf`), puissances et **GPU NVIDIA** (nvidia-smi). Fenêtre dédiée + export CSV |
 | 16 | Guide de récupération de données | non | Guide intégré du novice : vrai/faux du formatage (rapide = récupérable, complet = zéros, SSD = TRIM), **règle n°1 (ne rien écrire sur le disque)**, protocole recommandé (SMART → clone image → TestDisk → PhotoRec → sauvetage), quand appeler un professionnel |
 | 17 | Sauvetage de documents | à la demande (montage) | Recherche par formats cochés (.jpg, .png, .svg, .xcf, .pdf, .doc, .odt, .flac, .mp4…) et copie vers un disque annexe ; **montage lecture seule** du disque fatigué recommandé, dossiers système exclus, **corbeilles exclues par défaut** (case « Inclure les corbeilles » pour les récupérer), fichiers illisibles sautés et tracés, rapport de sauvetage écrit sur la destination |
@@ -91,7 +92,7 @@ Construisez puis installez le paquet (voir [deb/README.md](deb/README.md)) :
 
 ```bash
 ./deb/construire_deb.sh
-sudo apt install ./karediag_8.7.3_all.deb
+sudo apt install ./karediag_8.8.9_all.deb
 ```
 
 Le paquet installe tout au niveau système (`/usr/bin/karediag`, icône et lanceur partagés).
@@ -160,13 +161,23 @@ Rechargez KareDiag : la Zone 15 remonte températures, ventilateurs et tensions.
 
 **Puis-je cloner un disque de 1 To vers un disque plus petit ?** Pas avec la Zone 4 : elle copie secteur par secteur et exige une destination au moins aussi grande que la source. Pour ne copier que les données utilisées (clonage « intelligent »), utilisez **Clonezilla** ; c'est volontairement hors du périmètre de KareDiag, qui reste simple. Sur un disque défaillant, faites d'abord l'image complète avec la Zone 4, puis travaillez sur la copie.
 
+**Mon clavier ou ma souris sans fil saccade pendant une opération.** Un disque USB 3 peut brouiller les récepteurs sans fil 2,4 GHz. Branchez le récepteur sur un port USB 2, avec une rallonge, à environ un mètre des disques.
+
+**« Unknown USB bridge » ou SMART illisible sur un disque USB.** Certains adaptateurs récents (ex. Realtek RTL9201) sont inconnus de smartctl. KareDiag cherche alors lui-même le bon mode d'accès ; si aucun ne convient, il le dit clairement au lieu d'annoncer un test qui n'a pas démarré.
+
+**Mon clonage est très lent (environ 40 Mo/s).** C'est le plafond d'une liaison USB 2 : un seul port ou câble USB 2 suffit à ralentir toute la copie. KareDiag le signale avant de lancer le clonage. Passez les deux disques en USB 3 (port **et** câble).
+
+**Je ne retrouve pas mon disque de destination.** En Zones 3 et 17, « Choisir le disque... » affiche les disques utilisables avec leur modèle, leur numéro de série et la place libre ; le disque à sauver n'est jamais proposé. En cas de doute, « Je ne reconnais pas mon disque » le retrouve en vous le faisant débrancher puis rebrancher. Au formatage (Zone 7), donnez un nom facile à reconnaître à chaque disque.
+
+**Puis-je fermer KareDiag pendant un test SMART ?** Oui : le test se déroule dans le disque et continue tout seul. Pour l'arrêter, choisissez le disque en Zone 2 puis « Arrêter le test » en Zone 5. Plusieurs disques peuvent être testés en même temps, chacun a sa ligne en Zone 14.
+
 **Mon GPU NVIDIA n'apparaît pas.** Vérifiez `nvidia-smi` en terminal. Sans pilote NVIDIA installé, la section GPU est absente de la Zone 15 (comportement normal).
 
 ---
 
 ## 🛠️ Développement
 
-- **Un seul fichier** : `karediag.py` (~7 600 lignes, PyQt5, aucune dépendance Python externe).
+- **Un seul fichier** : `karediag.py` (~9 300 lignes, PyQt5, aucune dépendance Python externe).
 - Chaque zone est une classe `QDialog` dédiée (`KRcupWindow`, `KClonageWindow`, `KCapteursWindow`, …) ouverte depuis la fenêtre principale.
 - L'**icône et le drapeau sont dessinés en pur code** (QPainter, aucun fichier binaire embarqué) ; l'icône reproduit fidèlement le SVG de conception (écran sombre, « K » cyan, pastille verte).
 - Les privilèges : élévation unique au lancement (`elever_application` via pkexec) ou authentification à la demande (Zone 1) ; en mode élevé, l'installation du lanceur vise l'utilisateur d'origine (`PKEXEC_UID`).
@@ -176,7 +187,7 @@ Rechargez KareDiag : la Zone 15 remonte températures, ventilateurs et tensions.
 - [x] **Montage en lecture seule** d'un disque/partition fatigué — réalisé dans la **Zone 17** (sauvetage de documents)
 - [x] Distribuer le `.deb` via les pages GitHub Releases — https://github.com/oliveval17-max/KareDiag/releases
 - [x] Fiabilisation complète (revue de code, protections, reprise de clonage, tests sur disques réels, contrôle de qualité en CI)
-- [ ] Opérations longues (formatage, suppression de partitions, tests) en **arrière-plan**, pour que la fenêtre ne se fige plus — à faire si le besoin se confirme
+- [x] Opérations longues (formatage, suppression de partitions, SMART, audit, sauvetage) en **arrière-plan**, en priorité basse pour que le PC reste utilisable
 - [ ] **Découpage** de `karediag.py` en modules, puis passage à **PyQt6** — maintenance à long terme
 - [ ] Montage **en lecture seule d'une image disque** (explorer/extraire une image .img sans re-cloner) — en suspens
 
@@ -190,4 +201,4 @@ KareDiag est un logiciel libre distribué sous licence **GNU GPL v3 ou ultérieu
 
 ## ✒️ Crédits
 
-KareDiag — **oliveval17-max avec Mistral Vibe Code et Claude (Anthropic)** : KareDiag V-8.7.3 optimisé pour Debian et dérivés 🇫🇷
+KareDiag — **oliveval17-max avec Mistral Vibe Code et Claude (Anthropic)** : KareDiag V-8.8.9 optimisé pour Debian et dérivés 🇫🇷

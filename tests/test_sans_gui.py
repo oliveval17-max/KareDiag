@@ -6,6 +6,8 @@ module par AST, car karediag.py importe PyQt5 en tête).
 """
 
 import ast
+import errno
+import json
 import os
 import pwd
 import py_compile
@@ -1401,10 +1403,6 @@ class TestSensors3Conf(unittest.TestCase):
         self.assertEqual(f("/n/existe/pas.conf"), {})
 
 
-if __name__ == "__main__":
-    unittest.main(verbosity=2)
-
-
 class FauxSubprocess:
     """Simule lsblk/umount/swapoff pour une partition montée plusieurs fois."""
 
@@ -1492,6 +1490,9 @@ class TestCopieParBlocs(unittest.TestCase):
         import shutil as _shutil
         cls.kd.env["shutil"] = _shutil
         cls.kd.charger("TAILLE_BLOC_COPIE")
+        cls.kd.env["errno"] = errno
+        cls.kd.charger("OCTETS_AVANT_ECRITURE_REELLE")
+        cls.kd.charger("ecrire_reellement")
         cls.f = staticmethod(cls.kd.charger("copier_fichier_par_blocs"))
 
     def setUp(self):
@@ -1536,6 +1537,54 @@ class TestCopieParBlocs(unittest.TestCase):
             self.assertEqual(f.read(), b"precieux")
 
 
+class TestSuiviSmart(unittest.TestCase):
+    """Zone 14 : état réel des tests SMART et durées lisibles."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.kd = EnvironnementKareDiag()
+        cls.kd.env["json"] = json
+        cls.f = staticmethod(cls.kd.charger("analyser_etat_autotest"))
+        cls.duree = staticmethod(cls.kd.charger("duree_lisible"))
+        cls.texte = staticmethod(cls.kd.charger("texte_suivi_smart"))
+
+    def ata(self, valeur):
+        return self.f(json.dumps(
+            {"ata_smart_data": {"self_test": {"status": {"value": valeur}}}}))
+
+    def test_ata(self):
+        self.assertEqual((self.ata(249)["etat"], self.ata(249)["reste"]), ("en_cours", 90))
+        self.assertEqual(self.ata(0)["etat"], "reussi")
+        self.assertEqual(self.ata(25)["etat"], "arrete")
+        self.assertEqual(self.ata(0x21)["etat"], "interrompu")
+        self.assertEqual(self.ata(0x79)["etat"], "echec")
+
+    def test_nvme(self):
+        def nvme(operation, resultat=0, fait=0):
+            return self.f(json.dumps({"nvme_self_test_log": {
+                "current_self_test_operation": {"value": operation},
+                "current_self_test_completion_percent": fait,
+                "table": [{"self_test_result": {"value": resultat}}]}}))
+        self.assertEqual((nvme(2, fait=12)["etat"], nvme(2, fait=12)["reste"]), ("en_cours", 88))
+        self.assertEqual(nvme(0)["etat"], "reussi")
+        self.assertEqual(nvme(0, 1)["etat"], "arrete")
+        self.assertEqual(nvme(0, 7)["etat"], "echec")
+
+    def test_reponse_illisible_jamais_prise_pour_un_succes(self):
+        for sortie in ("", "pas du json", "[]", "{}", '{"nvme_self_test_log": {}}', None):
+            self.assertIsNone(self.f(sortie)["etat"])
+
+    def test_durees(self):
+        self.assertEqual(self.duree(18000), "5 h 00 min")
+        self.assertEqual(self.duree(125), "2 min 05 s")
+        self.assertEqual(self.duree(-3), "0 s")
+
+    def test_duree_ecoulee_sans_releve_n_annonce_pas_un_succes(self):
+        test = {"nom": "/dev/sdb", "type": "test étendu", "fin": 10,
+                "etat": "en_cours", "reste": None}
+        self.assertNotIn("terminé", self.texte(test, 20)[0])
+
+
 class TestAuditPartitionsLive(unittest.TestCase):
     """Un support Live plein à 100 % n'est pas une alerte d'espace disque."""
 
@@ -1575,3 +1624,7 @@ class TestAuditPartitionsLive(unittest.TestCase):
         sortie = ("Filesystem Type 1024-blocks Used Available Capacity Mounted on\n"
                   "/dev/sdc1 ext4 1000 100 900 10% /media/Ma cle\n")
         self.assertEqual(self.f(sortie)[0]["mountpoint"], "/media/Ma cle")
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)
