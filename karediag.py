@@ -53,7 +53,7 @@ from PyQt5.QtGui import (QColor, QBrush, QIcon, QPixmap, QPainter, QPen,
                          QFont, QPainterPath, QTextCursor)
 
 NOM_APPLICATION = "KareDiag"
-VERSION_APPLICATION = "8.8.6"
+VERSION_APPLICATION = "8.8.7"
 
 
 # ============================================================
@@ -3118,6 +3118,33 @@ def points_montage_proteges(sortie_lsblk):
     return trouves
 
 
+def disques_support_live(racine_sys="/sys"):
+    """Disques d'où tourne la session Live, quel que soit leur point de montage.
+
+    En session Live, « / » est une superposition posée sur une image
+    compressée, elle-même lue par un périphérique loop. Le noyau sait sur
+    quel disque se trouve cette image : on ne dépend donc pas du chemin de
+    montage, qui varie d'une distribution à l'autre. Ensemble vide hors
+    session Live, ou si le système est entièrement chargé en mémoire.
+    """
+    try:
+        res = subprocess.run(["findmnt", "-n", "-o", "FSTYPE", "/"],
+                             capture_output=True, text=True, timeout=15)
+        if res.stdout.strip() not in ("overlay", "aufs", "squashfs"):
+            return set()
+        res = subprocess.run(["losetup", "-l", "-n", "-O", "BACK-MAJ:MIN"],
+                             capture_output=True, text=True, timeout=15)
+    except Exception:
+        return set()
+    disques = set()
+    for numero in res.stdout.split():
+        chemin = os.path.join(racine_sys, "dev/block", numero)
+        if os.path.exists(chemin):  # 0:NN = image en mémoire, pas un disque
+            disques |= disques_sous_jacents(
+                "/dev/" + os.path.basename(os.path.realpath(chemin)))
+    return disques
+
+
 def device_contient_systeme(chemin):
     """Vrai si le disque porte le système actif ou le support de démarrage.
 
@@ -3135,7 +3162,10 @@ def device_contient_systeme(chemin):
         except Exception:
             continue
         if res.returncode == 0:
-            return bool(points_montage_proteges(res.stdout))
+            if points_montage_proteges(res.stdout):
+                return True
+            support = disques_support_live()
+            return bool(support and support & disques_du_chemin(chemin))
     return True
 
 
@@ -5454,12 +5484,17 @@ def lister_destinations(disques_exclus):
             ["findmnt", "-n", "-o", "SOURCE", "--target", dossier_perso],
             capture_output=True, text=True, timeout=15)
         dev_perso = peripherique_de_sortie_findmnt(res.stdout)
-        res = subprocess.run(
-            ["lsblk", "-b", "--json", "-o",
-             "NAME,PATH,TYPE,SIZE,MODEL,SERIAL,MOUNTPOINT,FSTYPE,LABEL,RO,TRAN"],
-            capture_output=True, text=True, check=True, timeout=30)
+        # MOUNTPOINTS (util-linux >= 2.37) : tous les montages d'un volume.
+        for colonne in ("MOUNTPOINTS", "MOUNTPOINT"):
+            res = subprocess.run(
+                ["lsblk", "-b", "--json", "-o",
+                 f"NAME,PATH,TYPE,SIZE,MODEL,SERIAL,{colonne},FSTYPE,LABEL,RO,TRAN"],
+                capture_output=True, text=True, timeout=30)
+            if res.returncode == 0:
+                break
         destinations = destinations_depuis_lsblk(
-            json.loads(res.stdout), disques_exclus, dev_perso, dossier_perso)
+            json.loads(res.stdout), set(disques_exclus) | disques_support_live(),
+            dev_perso, dossier_perso)
     except (OSError, ValueError, TypeError, subprocess.SubprocessError):
         return []
     for d in destinations:
@@ -5600,6 +5635,22 @@ def demonter_orphelins(fichier="/proc/mounts"):
             subprocess.run(["umount", "-l", point], capture_output=True, text=True)
 
 
+def signature_disque(disque, racine="/sys/block"):
+    """Identifiant propre à CE branchement du disque (None s'il est absent).
+    Change dès qu'il est débranché, même s'il revient sous le même nom, et
+    ne dépend pas d'un numéro de série, que certains adaptateurs n'ont pas."""
+    dossier = os.path.join(racine, os.path.basename(disque))
+    try:
+        with open(os.path.join(dossier, "diskseq"), encoding="ascii") as f:
+            return f.read().strip()
+    except OSError:
+        pass
+    try:  # noyau antérieur à 5.15
+        return str(os.stat(dossier).st_ino)
+    except OSError:
+        return None
+
+
 class Reperage:
     """Retrouve un disque parce que l'utilisateur le débranche puis le
     rebranche. Logique seule, sans interface."""
@@ -5616,6 +5667,10 @@ class Reperage:
         presents = set(presents)
         partis = self.avant - presents
         nouveaux = presents - self.avant
+        if len(partis) == 1:
+            # Noté même si un autre disque apparaît au même instant : son
+            # identité sera comparée à celle du disque trouvé.
+            self.parti = next(iter(partis))
         if partis & self.interdits:
             self.etape = "erreur_source"
             self.source_debranchee = True
@@ -5635,7 +5690,6 @@ class Reperage:
             self.etape = "trouve"
         elif partis:
             self.etape = "rebrancher"
-            self.parti = next(iter(partis))
             self.avant = presents
         return self.etape
 
@@ -5742,6 +5796,7 @@ class FenetreDestination(QDialog):
         # Rebranché, le disque à sauver peut changer de nom (sda → sdc) : son
         # numéro de série permet de continuer à l'écarter.
         self.series_source = {serie_peripherique(d, blocs) for d in self.disques_source} - {None}
+        self.signatures_source = {d: signature_disque(d) for d in self.disques_source}
         self.source_debranchee = False
         self.nom_source = " ".join(
             description_peripherique(d, blocs) for d in sorted(self.disques_source)) or "inconnu"
@@ -5784,8 +5839,31 @@ class FenetreDestination(QDialog):
         layout.addLayout(rangee)
         self.charger()
 
+    def source_a_change(self):
+        return any(signature_disque(d) != avant or avant is None
+                   for d, avant in self.signatures_source.items())
+
+    def abandonner_source_debranchee(self):
+        """Nom et montage de la source ont pu changer : tout reprendre."""
+        self.source_debranchee = True
+        self.liste.clear()
+        self.maj_bouton()
+        QMessageBox.warning(
+            self, "Disque à sauver débranché",
+            "Le disque à sauver a été débranché.\n\n"
+            "Rebranchez-le, cliquez sur « Rafraîchir », sélectionnez-le à nouveau,\n"
+            "puis recommencez le choix de la destination.")
+        self.reject()
+
+    def exec_(self):
+        # Source déjà débranchée à l'ouverture : ne rien proposer.
+        return QDialog.Rejected if self.source_debranchee else super().exec_()
+
     def charger(self, disque_a_choisir=None):
         self.liste.clear()
+        if self.source_a_change():
+            self.abandonner_source_debranchee()
+            return
         destinations = [d for d in en_arriere_plan(lister_destinations, self.disques_source)
                         if not d["serie"] or d["serie"] not in self.series_source]
         for d in destinations:
@@ -5831,14 +5909,7 @@ class FenetreDestination(QDialog):
         trouve = fenetre.reperage.trouve if accepte else None
         en_arriere_plan(demonter_orphelins)
         if fenetre.reperage.source_debranchee:
-            # Nom et montage de la source ont pu changer : tout reprendre.
-            self.source_debranchee = True
-            QMessageBox.warning(
-                self, "Disque à sauver débranché",
-                "Le disque à sauver a été débranché.\n\n"
-                "Rebranchez-le, cliquez sur « Rafraîchir », sélectionnez-le à nouveau,\n"
-                "puis recommencez le choix de la destination.")
-            self.reject()
+            self.abandonner_source_debranchee()
             return
         blocs = lister_blocs()
         serie_avant = serie_peripherique(fenetre.reperage.parti, blocs_avant)
@@ -5852,7 +5923,11 @@ class FenetreDestination(QDialog):
         self.charger(trouve)
         if trouve:
             if self.liste.selectedItems():
-                self.lbl_info.setText("C'est celui-ci : il est sélectionné dans la liste.")
+                doute = fenetre.reperage.parti and not (serie_avant and serie_apres)
+                self.lbl_info.setText(
+                    "C'est celui-ci : il est sélectionné dans la liste."
+                    + (" Son adaptateur ne donne pas de numéro de série : vérifiez que "
+                       "c'est bien le disque que vous venez de rebrancher." if doute else ""))
             else:
                 self.lbl_info.setText(
                     f"Disque trouvé ({description_peripherique(trouve)}), mais il n'est pas "
@@ -5861,6 +5936,9 @@ class FenetreDestination(QDialog):
     def valider(self):
         elements = self.liste.selectedItems()
         if not elements:
+            return
+        if self.source_a_change():
+            self.abandonner_source_debranchee()
             return
         d = elements[0].data(Qt.UserRole)
         point = d["point"]
@@ -6055,6 +6133,11 @@ class KRecuperationWindow(DialogueAvecNettoyage):
         return bool(photorec)
 
     def verifier_destination(self, cible):
+        if not os.path.exists(cible):
+            QMessageBox.critical(
+                self, "Disque absent",
+                f"{cible} n'est plus branché. Rebranchez-le, puis « Rafraîchir ».")
+            return False
         dossier = chemin = self.txt_dest.text().strip()
         if chemin and chemin == self.dossier_auto and not os.path.isdir(chemin):
             # Dossier du jour : créé seulement une fois le disque vérifié.
@@ -7555,6 +7638,12 @@ class KSauvetageWindow(DialogueAvecNettoyage):
             return
         copies, introuvables = en_arriere_plan(
             planifier_copies, [c for c, _ in self.resultats], racine, dest, self.chk_arbo.isChecked())
+        if not copies:
+            QMessageBox.critical(
+                self, "Fichiers introuvables",
+                "Aucun des fichiers trouvés n'est encore accessible : le disque à "
+                "sauver a été débranché ou démonté.\nRelancez la recherche.")
+            return
         total_octets = sum(t for _, _, t in copies)
         try:
             libre = shutil.disk_usage(existant).free

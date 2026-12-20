@@ -249,3 +249,7 @@ Lecture SMART sur un disque en veille, puis surveillance à 1 s.
 3. Zone 17, « Parcourir (avancé) » : choisissez comme destination une autre
    partition du disque source. **Attendu** : « Opération interdite : même
    disque », rien n'est copié.
+4. Session Live, quelle que soit la distribution : `losetup -l -O NAME,BACK-MAJ:MIN,BACK-FILE`
+   montre l'image du système Live. KareDiag protège le disque qui la porte, même
+   si son point de montage lui est inconnu (8.8.7). Refaites C1 sur chaque
+   nouvelle distribution essayée.

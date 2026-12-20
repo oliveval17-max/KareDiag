@@ -503,6 +503,7 @@ class TestZones(unittest.TestCase):
                                   lambda exclus: destinations(exclus, etat["disques"])), \
                 mock.patch.object(kd, "disques_sous_jacents", lambda c: {"/dev/sda"}), \
                 mock.patch.object(kd, "demonter_orphelins"), \
+                mock.patch.object(kd, "signature_disque", lambda d: etat["disques"].get(d)), \
                 mock.patch.object(kd, "FenetreReperage", FauxReperage), \
                 mock.patch.object(QMessageBox, "warning") as alerte:
             f = kd.FenetreDestination(None, "/dev/sda1", "Sauvetage")
@@ -527,7 +528,66 @@ class TestZones(unittest.TestCase):
         f = self.reperer({a: "S", b: "D"}, {b: "D", c: "S"}, [{b}, {b, c}])
         self.assertTrue(f.source_debranchee)
         self.assertEqual(f.alertes, 1)
-        self.assertEqual(f.proposes, [b])
+        self.assertEqual(f.proposes, [])
+        # Échange plus rapide que deux observations : identité quand même vérifiée.
+        reperage = kd.Reperage({a, b}, {a})
+        self.assertEqual(reperage.observer({a, c}), "trouve")
+        self.assertEqual(reperage.parti, b)
+        f = self.reperer({a: "S", b: "D"}, {a: "S", c: "AUTRE"}, [{a, c}])
+        self.assertIsNone(f.choisi)
+
+    def test_source_sans_numero_de_serie_debranchee(self):
+        """Revenue sous un autre nom, elle ne doit jamais être proposée."""
+        sans_serie = [{"dev": "/dev/sdc1", "disque": "/dev/sdc", "fstype": "ext4", "modele": "M",
+                       "serie": "", "taille": 1, "etiquette": "", "usb": True, "systeme": False,
+                       "point": None, "libre": None, "lecture_seule": False}]
+        signatures = {"/dev/sda": "12"}
+        with mock.patch.object(kd, "lister_destinations", lambda exclus: sans_serie), \
+                mock.patch.object(kd, "disques_sous_jacents", lambda c: {"/dev/sda"}), \
+                mock.patch.object(kd, "lister_blocs", lambda: []), \
+                mock.patch.object(kd, "signature_disque", signatures.get), \
+                mock.patch.object(QMessageBox, "warning") as alerte:
+            for apres in ({}, {"/dev/sda": "15"}):  # absente, ou même nom rebranché
+                signatures.clear()
+                signatures["/dev/sda"] = "12"
+                f = kd.FenetreDestination(None, "/dev/sda1", "Sauvetage")
+                f.liste.setCurrentRow(0)
+                signatures.clear()
+                signatures.update(apres)
+                f.valider()
+                self.assertTrue(f.source_debranchee)
+                self.assertIsNone(f.chemin)
+                self.assertEqual(f.liste.count(), 0)
+            # Déjà débranchée à l'ouverture.
+            signatures.clear()
+            f = kd.FenetreDestination(None, "/dev/sda1", "Sauvetage")
+            self.assertEqual(f.exec_(), QDialog.Rejected)
+            self.assertEqual(alerte.call_count, 3)
+
+    def test_support_live_reconnu_sans_son_chemin(self):
+        """Le noyau dit sur quel disque est l'image du système Live."""
+        with tempfile.TemporaryDirectory() as d:
+            os.makedirs(os.path.join(d, "dev/block"))
+            os.makedirs(os.path.join(d, "x/sdz/sdz1"))
+            os.symlink(os.path.join(d, "x/sdz/sdz1"), os.path.join(d, "dev/block/8:17"))
+            racine = {"type": "overlay"}
+
+            def faux_run(args, **kw):
+                sortie = racine["type"] if args[0] == "findmnt" else " 8:17\n  0:25\n"
+                return subprocess.CompletedProcess(args, 0, sortie, "")
+
+            with mock.patch.object(kd.subprocess, "run", faux_run), \
+                    mock.patch.object(kd, "disques_sous_jacents",
+                                      lambda c: {"/dev/sdz"} if c == "/dev/sdz1" else {c}):
+                self.assertEqual(kd.disques_support_live(d), {"/dev/sdz"})
+                racine["type"] = "ext4"  # système installé
+                self.assertEqual(kd.disques_support_live(d), set())
+        with mock.patch.object(kd, "disques_support_live", lambda: {"/dev/sdz"}), \
+                mock.patch.object(kd, "disques_du_chemin", lambda c: {c}), \
+                mock.patch.object(kd.subprocess, "run", lambda a, **k:
+                                  subprocess.CompletedProcess(a, 0, "/endroit/inconnu\n", "")):
+            self.assertTrue(kd.device_contient_systeme("/dev/sdz"))
+            self.assertFalse(kd.device_contient_systeme("/dev/sdb"))
 
     def test_fenetre_destination(self):
         with tempfile.TemporaryDirectory() as dossier:
@@ -542,6 +602,7 @@ class TestZones(unittest.TestCase):
 
             with mock.patch.object(kd, "lister_destinations", lambda exclus: [ro] + base), \
                     mock.patch.object(kd, "disques_sous_jacents", lambda c: {"/dev/sda"}), \
+                    mock.patch.object(kd, "signature_disque", lambda d: "1"), \
                     mock.patch.object(kd, "ouvrir_disque", ouvrir):
                 f = kd.FenetreDestination(None, "/dev/sda1", "Sauvetage")
                 self.assertFalse(f.btn_choisir.isEnabled())
@@ -563,6 +624,7 @@ class TestZones(unittest.TestCase):
         principale.tests_smart["/dev/x"] = {"etat": "en_cours"}
         zone = kd.KSauvetageWindow(principale)
         with mock.patch.object(kd, "lister_destinations", lambda exclus: []), \
+                mock.patch.object(kd, "signature_disque", lambda d: "1"), \
                 mock.patch.object(kd, "FenetreReperage") as reperage, \
                 mock.patch.object(QMessageBox, "warning") as alerte:
             f = kd.FenetreDestination(zone, "/dev/sda1", "Sauvetage")
