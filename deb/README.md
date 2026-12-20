@@ -19,7 +19,7 @@ Le script :
 ## Installer / désinstaller
 
 ```bash
-sudo apt install ./karediag_8.8.7_all.deb
+sudo apt install ./karediag_8.8.8_all.deb
 sudo apt remove karediag
 ```
 

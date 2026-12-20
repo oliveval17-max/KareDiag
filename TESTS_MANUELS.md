@@ -253,3 +253,7 @@ Lecture SMART sur un disque en veille, puis surveillance à 1 s.
    montre l'image du système Live. KareDiag protège le disque qui la porte, même
    si son point de montage lui est inconnu (8.8.7). Refaites C1 sur chaque
    nouvelle distribution essayée.
+5. PC démarré sur son système installé, clé Live branchée : en Zones 3 et 17,
+   « Choisir le disque... ». **Attendu** : la clé est grisée, « clé de
+   démarrage Linux : non utilisable ici » (8.8.8). Elle reste formatable en
+   Zone 7.

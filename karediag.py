@@ -53,7 +53,7 @@ from PyQt5.QtGui import (QColor, QBrush, QIcon, QPixmap, QPainter, QPen,
                          QFont, QPainterPath, QTextCursor)
 
 NOM_APPLICATION = "KareDiag"
-VERSION_APPLICATION = "8.8.7"
+VERSION_APPLICATION = "8.8.8"
 
 
 # ============================================================
@@ -5428,6 +5428,19 @@ FS_DESTINATION = {"ext2", "ext3", "ext4", "xfs", "btrfs", "f2fs", "ntfs",
 TAILLE_MINI_DESTINATION = 1024 ** 3  # écarte les partitions EFI, récupération...
 
 
+# Partitions propres aux clés de démarrage : données conservées par les
+# sessions Live (Ubuntu, Zorin, Mint, Debian) et amorçage de Ventoy.
+ETIQUETTES_CLE_LIVE = {"writable", "casper-rw", "home-rw", "persistence", "vtoyefi"}
+
+
+def est_cle_de_demarrage(noeuds):
+    """Vrai si ce disque est une clé d'installation ou Live Linux, même si
+    le PC n'a pas démarré dessus (image ISO copiée, partition de session)."""
+    return any(n.get("fstype") == "iso9660"
+               or (n.get("label") or "").strip().lower() in ETIQUETTES_CLE_LIVE
+               for n in noeuds)
+
+
 def destinations_depuis_lsblk(donnees, disques_exclus, dev_perso=None, dossier_perso=None):
     """Destinations possibles d'après « lsblk -b --json » (fonction pure).
 
@@ -5452,6 +5465,17 @@ def destinations_depuis_lsblk(donnees, disques_exclus, dev_perso=None, dossier_p
         noeuds = list(descendants(disque))
         systeme = bool(points_montage_proteges("\n".join(
             p.replace(" ", "\\x20") for n in noeuds for p in points(n))))
+        if not systeme and est_cle_de_demarrage(noeuds):
+            # Montrée, pour que l'utilisateur comprenne, mais inutilisable.
+            externes.append({
+                "dev": chemin_disque, "disque": chemin_disque, "fstype": None,
+                "modele": (disque.get("model") or "Clé USB").strip(),
+                "serie": (disque.get("serial") or "").strip(),
+                "taille": disque.get("size") or 0, "etiquette": "",
+                "usb": disque.get("tran") == "usb", "systeme": False,
+                "point": None, "cle_live": True,
+            })
+            continue
         for noeud in noeuds:
             dev = noeud.get("path") or "/dev/" + noeud.get("name", "")
             if (noeud.get("fstype") not in FS_DESTINATION
@@ -5472,6 +5496,8 @@ def destinations_depuis_lsblk(donnees, disques_exclus, dev_perso=None, dossier_p
                 "point": dossier_perso if systeme else (montes[0] if montes else None),
             }
             (internes if systeme else externes).append(entree)
+    # Les clés de démarrage, inutilisables, passent après les vrais choix.
+    externes.sort(key=lambda d: bool(d.get("cle_live")))
     return externes + internes
 
 
@@ -5523,7 +5549,9 @@ def texte_destination(d):
         titre = "Ce PC — dossier personnel"
     else:
         titre = f"{d['modele']} — {taille_humaine(d['taille'])}" + (" (USB)" if d["usb"] else "")
-    if d.get("lecture_seule"):
+    if d.get("cle_live"):
+        etat = "clé de démarrage Linux : non utilisable ici"
+    elif d.get("lecture_seule"):
         etat = "lecture seule : impossible d'y copier"
     elif d.get("libre") is not None:
         etat = f"{taille_humaine(d['libre'])} libres"
@@ -5708,7 +5736,10 @@ STYLE_DIALOGUE = """
         border-radius: 4px; color: #abb2bf; font-size: 13px;
     }
     QListWidget::item { padding: 8px; border-bottom: 1px solid #3e4451; }
+    QListWidget { outline: 0; }
+    QListWidget::item:hover { background-color: #2c313a; }
     QListWidget::item:selected { background-color: #2188ff; color: white; }
+    QListWidget::item:disabled { background-color: #21252b; color: #606b7d; }
 """
 
 
@@ -5804,6 +5835,8 @@ class FenetreDestination(QDialog):
         layout = QVBoxLayout(self)
         layout.addWidget(QLabel("Choisissez le disque sur lequel copier :"))
         self.liste = QListWidget()
+        # Sans cela, la première ligne paraît choisie à l'ouverture.
+        self.liste.setFocusPolicy(Qt.ClickFocus)
         self.liste.itemSelectionChanged.connect(self.maj_bouton)
         self.liste.itemDoubleClicked.connect(lambda _: self.valider())
         layout.addWidget(self.liste)
@@ -5869,12 +5902,13 @@ class FenetreDestination(QDialog):
         for d in destinations:
             element = QListWidgetItem(texte_destination(d))
             element.setData(Qt.UserRole, d)
-            if d["lecture_seule"]:
+            utilisable = not (d["lecture_seule"] or d.get("cle_live"))
+            if not utilisable:
                 element.setFlags(element.flags() & ~Qt.ItemIsEnabled)
             self.liste.addItem(element)
-            if disque_a_choisir and d["disque"] == disque_a_choisir and not d["lecture_seule"]:
+            if disque_a_choisir and d["disque"] == disque_a_choisir and utilisable:
                 self.liste.setCurrentItem(element)
-        if not destinations:
+        if not any(not (d["lecture_seule"] or d.get("cle_live")) for d in destinations):
             self.lbl_info.setText(
                 "Aucun disque utilisable. Branchez un disque USB, puis « Actualiser ». "
                 "S'il est neuf ou vide, formatez-le d'abord en Zone 7.")
@@ -5928,6 +5962,12 @@ class FenetreDestination(QDialog):
                     "C'est celui-ci : il est sélectionné dans la liste."
                     + (" Son adaptateur ne donne pas de numéro de série : vérifiez que "
                        "c'est bien le disque que vous venez de rebrancher." if doute else ""))
+            elif any(self.liste.item(i).data(Qt.UserRole).get("cle_live")
+                     and self.liste.item(i).data(Qt.UserRole)["disque"] == trouve
+                     for i in range(self.liste.count())):
+                self.lbl_info.setText(
+                    "C'est une clé de démarrage Linux : gardez-la pour démarrer un PC, "
+                    "et choisissez un autre disque.")
             else:
                 self.lbl_info.setText(
                     f"Disque trouvé ({description_peripherique(trouve)}), mais il n'est pas "

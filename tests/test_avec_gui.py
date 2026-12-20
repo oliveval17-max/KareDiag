@@ -473,6 +473,42 @@ class TestZones(unittest.TestCase):
              "mountpoint": "/live/boot-dev"}]}]}
         self.assertEqual(kd.destinations_depuis_lsblk(live, set(), None, "/home/x"), [])
 
+    def test_cle_de_demarrage_grisee(self):
+        """Cas réel : clé Zorin branchée, PC démarré sur son système installé."""
+        zorin = {"path": "/dev/sdc", "type": "disk", "size": 16 * 10 ** 9, "tran": "usb",
+                 "model": "STORE N GO", "serial": "1244000000001C2C", "fstype": "iso9660",
+                 "children": [
+                     {"path": "/dev/sdc1", "type": "part", "size": 4 * 10 ** 9, "fstype": "iso9660"},
+                     {"path": "/dev/sdc2", "type": "part", "size": 5 * 10 ** 6, "fstype": "vfat"},
+                     {"path": "/dev/sdc3", "type": "part", "size": 11 * 10 ** 9, "fstype": "ext4",
+                      "label": "writable"}]}
+        donnees = {"blockdevices": [zorin, self.LSBLK["blockdevices"][1]]}
+        d = kd.destinations_depuis_lsblk(donnees, set(), None, "/home/x")
+        self.assertEqual([x["dev"] for x in d], ["/dev/sdb1", "/dev/sdc"])
+        self.assertIn("clé de démarrage Linux", kd.texte_destination(d[1]))
+        # Un nom contenant « live » reste un disque ordinaire (concerts...).
+        concert = {"blockdevices": [{"path": "/dev/sdd", "type": "disk", "size": 10 ** 12, "children": [
+            {"path": "/dev/sdd1", "type": "part", "size": 10 ** 12, "fstype": "ext4",
+             "label": "Concerts-Live"}]}]}
+        self.assertFalse(kd.destinations_depuis_lsblk(concert, set())[0].get("cle_live"))
+        for x in d:
+            x.update(libre=None, lecture_seule=False)
+        with mock.patch.object(kd, "lister_destinations", lambda exclus: d), \
+                mock.patch.object(kd, "disques_sous_jacents", lambda c: {"/dev/sda"}), \
+                mock.patch.object(kd, "signature_disque", lambda n: "1"):
+            f = kd.FenetreDestination(None, "/dev/sda1", "Sauvetage")
+            f.show()
+            app.processEvents()
+            self.assertEqual(f.liste.selectedItems(), [])
+            f.charger("/dev/sdc")
+            self.assertFalse(f.btn_choisir.isEnabled())
+            zone = f.liste.visualItemRect(f.liste.item(1)).center()
+            QTest.mouseClick(f.liste.viewport(), Qt.LeftButton, pos=zone)
+            self.assertFalse(f.btn_choisir.isEnabled())
+            if os.environ.get("KD_CAPTURE"):
+                f.grab().save(os.environ["KD_CAPTURE"])
+            f.close()
+
     def reperer(self, avant, apres, observations):
         """Joue « débrancher / rebrancher » ; renvoie la fenêtre de destination."""
         def blocs(disques):
