@@ -1,6 +1,6 @@
 # 🩺 KareDiag
 
-**KareDiag V-8.8.1** — Logiciel de maintenance, de diagnostic et de sauvetage de disques pour Linux, en un seul fichier Python (`karediag.py`), interface 100 % française à thème sombre.
+**KareDiag V-8.8.2** — Logiciel de maintenance, de diagnostic et de sauvetage de disques pour Linux, en un seul fichier Python (`karediag.py`), interface 100 % française à thème sombre.
 
 *Conception : oliveval17-max avec Mistral Vibe Code et Claude (Anthropic) — optimisé pour Debian et dérivés 🇫🇷*
 
@@ -92,7 +92,7 @@ Construisez puis installez le paquet (voir [deb/README.md](deb/README.md)) :
 
 ```bash
 ./deb/construire_deb.sh
-sudo apt install ./karediag_8.8.1_all.deb
+sudo apt install ./karediag_8.8.2_all.deb
 ```
 
 Le paquet installe tout au niveau système (`/usr/bin/karediag`, icône et lanceur partagés).
@@ -165,6 +165,8 @@ Rechargez KareDiag : la Zone 15 remonte températures, ventilateurs et tensions.
 
 **« Unknown USB bridge » ou SMART illisible sur un disque USB.** Certains adaptateurs récents (ex. Realtek RTL9201) sont inconnus de smartctl. KareDiag cherche alors lui-même le bon mode d'accès ; si aucun ne convient, il le dit clairement au lieu d'annoncer un test qui n'a pas démarré.
 
+**Mon clonage est très lent (environ 40 Mo/s).** C'est le plafond d'une liaison USB 2 : un seul port ou câble USB 2 suffit à ralentir toute la copie. KareDiag le signale avant de lancer le clonage. Passez les deux disques en USB 3 (port **et** câble).
+
 **Puis-je fermer KareDiag pendant un test SMART ?** Oui : le test se déroule dans le disque et continue tout seul. Pour l'arrêter, choisissez le disque en Zone 2 puis « Arrêter le test » en Zone 5. Plusieurs disques peuvent être testés en même temps, chacun a sa ligne en Zone 14.
 
 **Mon GPU NVIDIA n'apparaît pas.** Vérifiez `nvidia-smi` en terminal. Sans pilote NVIDIA installé, la section GPU est absente de la Zone 15 (comportement normal).
@@ -197,4 +199,4 @@ KareDiag est un logiciel libre distribué sous licence **GNU GPL v3 ou ultérieu
 
 ## ✒️ Crédits
 
-KareDiag — **oliveval17-max avec Mistral Vibe Code et Claude (Anthropic)** : KareDiag V-8.8.1 optimisé pour Debian et dérivés 🇫🇷
+KareDiag — **oliveval17-max avec Mistral Vibe Code et Claude (Anthropic)** : KareDiag V-8.8.2 optimisé pour Debian et dérivés 🇫🇷

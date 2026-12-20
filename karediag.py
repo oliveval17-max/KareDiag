@@ -46,12 +46,12 @@ from PyQt5.QtWidgets import (
     QAbstractItemView, QScrollArea, QFrame, QCheckBox, QTextBrowser
 )
 from PyQt5.QtCore import (Qt, QTimer, QProcess, QPoint, QObject, QThread,
-                          QEvent, QEventLoop)
+                          QEvent, QEventLoop, QTranslator)
 from PyQt5.QtGui import (QColor, QBrush, QIcon, QPixmap, QPainter, QPen,
                          QFont, QPainterPath, QTextCursor)
 
 NOM_APPLICATION = "KareDiag"
-VERSION_APPLICATION = "8.8.1"
+VERSION_APPLICATION = "8.8.2"
 
 
 # ============================================================
@@ -167,6 +167,24 @@ def en_arriere_plan(fonction, *args, log_fn=None, bloquer=True, **kwargs):
 def executer_commande(*args, **kwargs):
     """subprocess.run sans figer la fenêtre (mêmes paramètres et résultat)."""
     return en_arriere_plan(subprocess.run, *args, **kwargs)
+
+
+class BoutonsEnFrancais(QTranslator):
+    """Traduit les boutons standard de Qt (« Yes », « Cancel »...) sans
+    dépendre du paquet de traductions de Qt, souvent absent."""
+
+    TEXTES = {
+        "&Yes": "&Oui", "Yes": "Oui", "&No": "&Non", "No": "Non",
+        "Cancel": "Annuler", "&Cancel": "&Annuler", "Close": "Fermer",
+        "&Close": "&Fermer", "Save": "Enregistrer", "&Save": "&Enregistrer",
+        "Open": "Ouvrir", "&Open": "&Ouvrir",
+    }
+
+    def isEmpty(self):
+        return False
+
+    def translate(self, contexte, texte, precision=None, n=-1):
+        return self.TEXTES.get(texte)
 
 
 def priorite_basse():
@@ -2817,6 +2835,115 @@ def lister_blocs():
     except Exception:
         pass
     return entrees
+
+
+def description_peripherique(chemin, blocs=None):
+    """Nom, modèle, numéro de série et taille : de quoi ne pas confondre
+    deux disques avant une opération destructrice."""
+    blocs = lister_blocs() if blocs is None else blocs
+    par_nom = {b["nom"]: b for b in blocs}
+    bloc = par_nom.get(chemin)
+    if bloc is None:
+        return chemin
+    parent = par_nom.get(bloc.get("parent"))
+    if parent is None:
+        return bloc["affichage"]
+    return f"{bloc['affichage']}\n    sur le disque {parent['affichage']}"
+
+
+def vitesse_usb(chemin_bloc, racine_sys="/sys"):
+    """Vitesse négociée en Mbit/s d'un disque USB (480 = USB 2, 5000 et plus
+    = USB 3), ou None s'il n'est pas en USB."""
+    chemin = os.path.realpath(
+        os.path.join(racine_sys, "class/block", os.path.basename(chemin_bloc)))
+    racine = os.path.realpath(racine_sys)
+    while chemin.startswith(racine + os.sep):
+        # « speed » existe aussi ailleurs : idVendor confirme un appareil USB.
+        if os.path.exists(os.path.join(chemin, "idVendor")):
+            try:
+                with open(os.path.join(chemin, "speed"), encoding="ascii") as f:
+                    return int(float(f.read()))
+            except (OSError, ValueError):
+                return None
+        chemin = os.path.dirname(chemin)
+    return None
+
+
+DEBIT_USB2 = 40 * 1000 * 1000  # octets par seconde, en pratique
+
+
+def avertissement_usb2(chemins, taille):
+    """Texte d'alerte si l'un des disques est limité par une liaison USB 2."""
+    lents = [c for c in chemins if (vitesse_usb(c) or 5000) < 5000]
+    if not lents:
+        return ""
+    texte = (f"⚠ {' et '.join(lents)} : liaison USB 2, copie limitée à environ "
+             "40 Mo/s")
+    if taille:
+        texte += f", soit environ {duree_lisible(taille / DEBIT_USB2)} au total"
+    return texte + (".\nVérifiez le port et le câble : en USB 3, c'est souvent "
+                    "3 à 5 fois plus rapide.")
+
+
+class SuiviDdrescue:
+    """Extrait la progression des 7 lignes que ddrescue réaffiche chaque
+    seconde, pour l'afficher à un endroit fixe au lieu de remplir le journal."""
+
+    MOTIF_ETAT = re.compile(
+        r"^(ipos:|opos:|non-tried:|pct rescued:|time since last|rescued:.*run time:)")
+    MOTIF_PHASE = re.compile(r"^(Copying|Trimming|Scraping|Retrying)\b")
+    CHAMPS = {
+        "copie": r"^rescued:\s*(.+?),", "pourcent": r"pct rescued:\s*([\d.]+)%",
+        "debit": r"current rate:\s*([^,]+)", "moyenne": r"average rate:\s*([^,]+)",
+        "reste": r"remaining time:\s*([^,]+)", "duree": r"run time:\s*([^,]+)",
+        "erreurs": r"read errors:\s*(\d+)", "illisible": r"bad-sector:\s*([^,]+)",
+    }
+
+    def __init__(self):
+        self.valeurs = {}
+        self.phase = None
+        self.fragment = ""
+
+    def recevoir(self, texte):
+        """Absorbe un morceau de sortie ; renvoie les lignes à journaliser."""
+        lignes = re.split(r"[\r\n]", self.fragment + texte)
+        self.fragment = lignes.pop()  # ligne peut-être incomplète
+        return [x for x in map(self.traiter, lignes) if x]
+
+    def terminer(self):
+        ligne, self.fragment = self.fragment, ""
+        reste = self.traiter(ligne)
+        return [reste] if reste else []
+
+    def traiter(self, ligne):
+        ligne = ligne.strip()
+        if self.MOTIF_PHASE.match(ligne):
+            if ligne == self.phase:
+                return None
+            self.phase = ligne
+            return ligne
+        if not self.MOTIF_ETAT.match(ligne):
+            return ligne
+        for nom, motif in self.CHAMPS.items():
+            trouve = re.search(motif, ligne)
+            if trouve:
+                self.valeurs[nom] = trouve.group(1).strip()
+        return None
+
+    def pourcent(self):
+        try:
+            return float(self.valeurs["pourcent"])
+        except (KeyError, ValueError):
+            return 0.0
+
+    def resume(self):
+        def v(nom):
+            valeur = self.valeurs.get(nom, "n/a")
+            valeur = re.sub(r"\b([kMGT]?)B\b", r"\1o", valeur)
+            return "?" if valeur == "n/a" else valeur
+        return (f"Copié : {v('copie')} ({v('pourcent')} %)   —   Débit : {v('debit')} "
+                f"(moyenne {v('moyenne')})\nÉcoulé : {v('duree')}   —   Reste : {v('reste')}   —   "
+                f"Erreurs de lecture : {v('erreurs')}   —   Illisible : {v('illisible')}")
 
 
 def disque_parent(chemin_bloc):
@@ -5544,6 +5671,7 @@ class KClonageWindow(DialogueAvecNettoyage):
         self.resize(820, 660)
         self.setMinimumSize(740, 580)
         self.tampon = TamponJournal(self, self.logg)
+        self.suivi = SuiviDdrescue()
         self.process = None
         self.blocs = []
         self.disque_courant = disque_courant
@@ -5566,11 +5694,16 @@ class KClonageWindow(DialogueAvecNettoyage):
             }
             QPushButton:hover { background-color: #006fe6; }
             QPushButton:disabled { background-color: #3b4252; color: #606b7d; }
-            QLabel { color: #abb2bf; font-size: 12px; }
+            QLabel, QCheckBox { color: #abb2bf; font-size: 12px; }
             QComboBox, QLineEdit {
                 background-color: #21252b; border: 1px solid #4b5263;
                 border-radius: 4px; padding: 4px; color: #abb2bf;
             }
+            QProgressBar {
+                background-color: #21252b; border: 1px solid #4b5263;
+                border-radius: 4px; color: white; text-align: center;
+            }
+            QProgressBar::chunk { background-color: #2188ff; border-radius: 3px; }
         """)
 
         layout = QVBoxLayout(self)
@@ -5670,6 +5803,15 @@ class KClonageWindow(DialogueAvecNettoyage):
         row_empreinte.addWidget(self.chk_empreinte)
         row_empreinte.addWidget(self.btn_verif_empreinte)
         layout.addLayout(row_empreinte)
+
+        self.barre_clonage = QProgressBar()
+        self.barre_clonage.setRange(0, 10000)
+        self.lbl_clonage = QLabel("")
+        self.lbl_clonage.setStyleSheet("color: #98c379; font-weight: bold;")
+        self.lbl_clonage.setWordWrap(True)
+        for element in (self.barre_clonage, self.lbl_clonage):
+            element.hide()
+            layout.addWidget(element)
 
         groupe_log = QGroupBox(" Journal du clonage ")
         log_layout = QVBoxLayout(groupe_log)
@@ -5879,9 +6021,22 @@ class KClonageWindow(DialogueAvecNettoyage):
                 except OSError:
                     pass
 
+        # Une image est limitée par la liaison du disque qui la contient.
+        peripheriques = []
+        for chemin, genre in ((src, type_src), (dst, type_dst)):
+            if genre == "fichier":
+                dossier_image = chemin if os.path.exists(chemin) else os.path.dirname(chemin)
+                peripheriques += sorted(disques_du_chemin(dossier_image or ".") or [])
+            else:
+                peripheriques.append(chemin)
+        alerte_usb = avertissement_usb2(peripheriques, taille_src)
+        if alerte_usb:
+            self.logg_avertissement(alerte_usb)
         confirmation = QMessageBox.question(
             self, "Confirmation critique",
-            f"SOURCE : {src}\nDESTINATION : {dst}\n\n"
+            f"SOURCE :\n{description_peripherique(src, blocs_actuels)}\n\n"
+            f"DESTINATION :\n{description_peripherique(dst, blocs_actuels)}\n\n"
+            + (alerte_usb + "\n\n" if alerte_usb else "") +
             "TOUTES les données de la DESTINATION seront écrasées.\n"
             "Vérifiez bien le sens du clonage.\n\nConfirmez-vous ?",
             QMessageBox.Yes | QMessageBox.No, QMessageBox.No
@@ -5989,6 +6144,9 @@ class KClonageWindow(DialogueAvecNettoyage):
         self.process = QProcess(self)
         self.process.setProcessChannelMode(QProcess.MergedChannels)
         self.process.readyReadStandardOutput.connect(self.lire_sortie)
+        self.suivi = SuiviDdrescue()
+        self.barre_clonage.hide()
+        self.lbl_clonage.hide()
         chemin_image = dst if type_dst == "fichier" else None
         self.process.finished.connect(lambda code, statut: self.clonage_termine(code, statut, journal, chemin_image))
         self.process.errorOccurred.connect(self.erreur_processus)
@@ -5997,10 +6155,14 @@ class KClonageWindow(DialogueAvecNettoyage):
         self.btn_lancer.setEnabled(False)
         self.btn_arreter.setEnabled(True)
         self.combo_mode.setEnabled(False)
-        self.logg("Clonage en cours (progression affichée ci-dessous)...")
+        self.logg("Clonage en cours (progression affichée au-dessus du journal)...")
 
     def clonage_termine(self, code, statut, journal, chemin_image=None):
+        self.tampon.ajouter("\n".join(self.suivi.terminer()))
         self.tampon.vider()
+        if self.suivi.valeurs:
+            self.afficher_progression()
+            self.logg(self.suivi.resume())
         self.process = None
         self.btn_lancer.setEnabled(True)
         self.btn_arreter.setEnabled(False)
@@ -6041,7 +6203,17 @@ class KClonageWindow(DialogueAvecNettoyage):
             return
         donnees = nettoyer_sortie_terminal(
             bytes(self.process.readAllStandardOutput()).decode("utf-8", "replace"))
-        self.tampon.ajouter(donnees)
+        self.tampon.ajouter("\n".join(self.suivi.recevoir(donnees)))
+        if self.suivi.valeurs:
+            self.afficher_progression()
+
+    def afficher_progression(self):
+        pourcent = self.suivi.pourcent()
+        self.barre_clonage.setValue(int(pourcent * 100))
+        self.barre_clonage.setFormat(f"{pourcent:.2f} %")
+        self.lbl_clonage.setText(self.suivi.resume())
+        self.barre_clonage.show()
+        self.lbl_clonage.show()
 
     def erreur_processus(self, erreur):
         if erreur == QProcess.Crashed and getattr(self, "arret_demande", False):
@@ -6915,7 +7087,7 @@ class KDiskApp(QMainWindow):
         self.resize(min(1160, largeur_ecran), min(1040, int(hauteur_ecran * 0.93)))
 
         self.setStyleSheet("""
-            QMainWindow { background-color: #181a1f; }
+            QMainWindow, QMessageBox { background-color: #181a1f; }
             QGroupBox {
                 color: #00bcd4;
                 font-weight: bold;
@@ -7514,7 +7686,8 @@ class KDiskApp(QMainWindow):
 
         confirmation = QMessageBox.question(
             self, "Confirmation critique",
-            f"Êtes-vous SÛR de vouloir supprimer TOUTES les partitions de {disque} ?"
+            "Êtes-vous SÛR de vouloir supprimer TOUTES les partitions de ce disque ?\n\n"
+            + description_peripherique(disque)
             + self.avertissement_test_smart(disque),
             QMessageBox.Yes | QMessageBox.No, QMessageBox.No
         )
@@ -7571,9 +7744,15 @@ class KDiskApp(QMainWindow):
             return
 
         format_choisi = self.combo_format.currentText()
+        # ext4 retient un propriétaire : sans cela, le disque appartiendrait
+        # à root et l'utilisateur ne pourrait rien y écrire.
+        proprietaire = uid_proprietaire_original()
+        if proprietaire is None:
+            proprietaire = (os.getuid(), os.getgid())
+        option_proprietaire = "-E root_owner=%d:%d" % proprietaire
         reglages = {
             "ext4": {"outil": "mkfs.ext4", "paquet": "e2fsprogs", "type": "ext4",
-                     "mkfs": 'mkfs.ext4 -F -L KAREDIAG "/dev/$part"'},
+                     "mkfs": f'mkfs.ext4 -F {option_proprietaire} -L KAREDIAG "/dev/$part"'},
             "NTFS": {"outil": "mkfs.ntfs", "paquet": "ntfs-3g", "type": "ntfs",
                      "mkfs": 'mkfs.ntfs -f -L KAREDIAG "/dev/$part"'},
             "FAT32": {"outil": "mkfs.fat", "paquet": "dosfstools", "type": "fat32",
@@ -7600,7 +7779,8 @@ class KDiskApp(QMainWindow):
 
         confirmation = QMessageBox.question(
             self, "Confirmation de formatage",
-            f"Voulez-vous vraiment formater {disque} en {format_choisi} ?\n\n"
+            f"Voulez-vous vraiment formater ce disque en {format_choisi} ?\n\n"
+            f"{description_peripherique(disque)}\n\n"
             "Attention : tout le disque sera effacé, puis une table de partitions GPT\n"
             "et une partition unique recouvrant tout le disque seront créées."
             + self.avertissement_test_smart(disque),
@@ -8213,6 +8393,8 @@ if __name__ == "__main__":
         except Exception:
             pass
         installer_lanceur_et_icone()
+        boutons_francais = BoutonsEnFrancais(app)
+        app.installTranslator(boutons_francais)
         window = KDiskApp()
         window.show()
         app.aboutToQuit.connect(FilDeFond.attendre_tous)

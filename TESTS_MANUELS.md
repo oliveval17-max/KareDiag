@@ -215,3 +215,12 @@ Lecture SMART sur un disque en veille, puis surveillance à 1 s.
 2. Choisissez un des deux disques en Zone 2, puis « Arrêter le test ».
    **Attendu** : seul ce disque passe à « arrêté avant la fin ».
    Contrôle : `sudo smartctl -c /dev/sdX` sur les deux disques.
+
+### F6. Nouveautés de la 8.8.2
+1. Formatez un disque de test en ext4, ouvrez-le, collez-y un fichier.
+   **Attendu** : le collage fonctionne sans commande ni droits administrateur.
+2. Confirmations de formatage, de suppression et de clonage.
+   **Attendu** : modèle et numéro de série affichés, texte lisible, boutons
+   « Oui » et « Non ».
+3. Clonage. **Attendu** : barre de progression fixe au-dessus du journal. Si un
+   disque est branché en USB 2, l'avertissement apparaît avant la confirmation.

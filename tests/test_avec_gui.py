@@ -254,7 +254,8 @@ class TestZones(unittest.TestCase):
             with mock.patch.object(kd, "device_contient_systeme", lambda d: False):
                 f.lancer_formatage()
             self.assertIn("Un test SMART est en cours", question.call_args[0][2])
-            self.assertEqual(commandes, [])  # « Non » ne touche à rien
+            # « Non » ne touche à rien (lsblk ne fait que lire).
+            self.assertEqual([c for c in commandes if c[0] != "lsblk"], [])
             self.assertTrue(f.liberer_du_test_smart("/dev/kdA"))
             self.assertFalse(f.test_smart_en_cours("/dev/kdA"))
 
@@ -267,6 +268,89 @@ class TestZones(unittest.TestCase):
             f.afficher_rapport("hdd")
             self.assertEqual(critique.call_count, 2)
         f.close()
+
+    def test_boutons_en_francais(self):
+        traducteur = kd.BoutonsEnFrancais(app)
+        app.installTranslator(traducteur)
+        try:
+            boite = QMessageBox()
+            boite.setStandardButtons(QMessageBox.Yes | QMessageBox.No | QMessageBox.Cancel)
+            textes = [boite.button(b).text().replace("&", "")
+                      for b in (QMessageBox.Yes, QMessageBox.No, QMessageBox.Cancel)]
+            self.assertEqual(textes, ["Oui", "Non", "Annuler"])
+            boite.setStandardButtons(QMessageBox.Ok)
+            self.assertEqual(boite.button(QMessageBox.Ok).text().replace("&", ""), "OK")
+        finally:
+            app.removeTranslator(traducteur)
+
+    def test_confirmations_nomment_le_disque(self):
+        blocs = [
+            {"nom": "/dev/kdA", "parent": None, "affichage": "/dev/kdA — TOSHIBA [S/N: 111]"},
+            {"nom": "/dev/kdA1", "parent": "/dev/kdA", "affichage": "/dev/kdA1 — partition de /dev/kdA"},
+        ]
+        self.assertIn("S/N: 111", kd.description_peripherique("/dev/kdA", blocs))
+        self.assertIn("S/N: 111", kd.description_peripherique("/dev/kdA1", blocs))
+        self.assertEqual(kd.description_peripherique("/x.img", blocs), "/x.img")
+        f = kd.KDiskApp()
+        f.combo_disks.clear()
+        f.combo_disks.addItem("x", "/dev/kdA")
+        with mock.patch.object(kd, "lister_blocs", lambda: blocs), \
+                mock.patch.object(kd, "device_contient_systeme", lambda d: False), \
+                mock.patch.object(kd.shutil, "which", lambda n: "/bin/" + n), \
+                mock.patch.object(QMessageBox, "question", return_value=QMessageBox.No) as q:
+            f.lancer_formatage()
+            self.assertIn("S/N: 111", q.call_args[0][2])
+            f.supprimer_partitions()
+            self.assertIn("S/N: 111", q.call_args[0][2])
+        f.close()
+
+    def test_progression_du_clonage_hors_du_journal(self):
+        """Sortie réelle de ddrescue 1.29, reçue par morceaux quelconques."""
+        bloc = (
+            "ipos:   {0} MB, non-trimmed:        0 B,   current rate:    192 MB/s\n"
+            "opos:   {0} MB, non-scraped:        0 B,   average rate:    191 MB/s\n"
+            "non-tried:  976456 MB,  bad-sector:        0 B,     error rate:       0 B/s\n"
+            "rescued:   {0} MB,   bad areas:          0,       run time:      1m 27s\n"
+            "pct rescued:    2.37%, read errors:          0, remaining time:      1h 24m\n"
+            "time since last successful read:          0s\n"
+            "Copying non-tried blocks... Pass 1 (forwards)\n")
+        sortie = ("GNU ddrescue 1.29\nInitial status (read from mapfile)\n"
+                  "rescued: 7103 MB, tried: 0 B, bad-sector: 0 B, bad areas: 0\n"
+                  + "".join(bloc.format(23000 + i) for i in range(50))
+                  + "Interrupted by user")
+        for taille in (7, 100, 100000):
+            suivi = kd.SuiviDdrescue()
+            journal = []
+            for i in range(0, len(sortie), taille):
+                journal += suivi.recevoir(sortie[i:i + taille])
+            journal += suivi.terminer()
+            self.assertEqual(journal, [
+                "GNU ddrescue 1.29", "Initial status (read from mapfile)",
+                "rescued: 7103 MB, tried: 0 B, bad-sector: 0 B, bad areas: 0",
+                "Copying non-tried blocks... Pass 1 (forwards)", "Interrupted by user"])
+            self.assertEqual(suivi.pourcent(), 2.37)
+            for attendu in ("23049 Mo", "192 Mo/s", "191 Mo/s", "1h 24m", "1m 27s"):
+                self.assertIn(attendu, suivi.resume())
+
+    def test_alerte_liaison_usb2(self):
+        with tempfile.TemporaryDirectory() as d:
+            os.makedirs(os.path.join(d, "class/block"))
+            for nom, vitesse in (("lent", "480"), ("rapide", "5000"), ("sata", None)):
+                appareil = os.path.join(d, "devices", nom)
+                bloc = os.path.join(appareil, "host0", "block", nom)
+                os.makedirs(bloc)
+                os.symlink(bloc, os.path.join(d, "class/block", nom))
+                if vitesse:
+                    for fichier, texte in (("speed", vitesse), ("idVendor", "0bda")):
+                        with open(os.path.join(appareil, fichier), "w") as h:
+                            h.write(texte + "\n")
+            self.assertEqual([kd.vitesse_usb("/dev/" + n, d) for n in ("lent", "rapide", "sata")],
+                             [480, 5000, None])
+        with mock.patch.object(kd, "vitesse_usb", {"/dev/a": 5000, "/dev/b": 480}.get):
+            texte = kd.avertissement_usb2(["/dev/a", "/dev/b"], 10 ** 12)
+            self.assertIn("/dev/b : liaison USB 2", texte)
+            self.assertIn("6 h 56 min", texte)
+            self.assertEqual(kd.avertissement_usb2(["/dev/a", "/dev/sata"], 10 ** 12), "")
 
     def sauvetage(self, dossier, nombre, taille):
         source = os.path.join(dossier, "src")
