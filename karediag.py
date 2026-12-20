@@ -53,7 +53,7 @@ from PyQt5.QtGui import (QColor, QBrush, QIcon, QPixmap, QPainter, QPen,
                          QFont, QPainterPath, QTextCursor)
 
 NOM_APPLICATION = "KareDiag"
-VERSION_APPLICATION = "8.8.4"
+VERSION_APPLICATION = "8.8.5"
 
 
 # ============================================================
@@ -1229,6 +1229,8 @@ def est_session_live():
     for marqueur in ("/run/live", "/run/casper", "/run/initramfs/live", "/run/miso"):
         if os.path.isdir(marqueur):
             return True
+    if os.path.ismount("/live/boot-dev") or os.path.ismount("/live/linux"):
+        return True  # antiX, MX Linux
     try:
         with open("/proc/cmdline", "r", encoding="utf-8") as f:
             cmdline = f.read().lower()
@@ -2897,6 +2899,16 @@ def description_peripherique(chemin, blocs=None):
     return f"{bloc['affichage']}\n    sur le disque {parent['affichage']}"
 
 
+def serie_peripherique(chemin, blocs):
+    """Numéro de série d'un disque d'après lister_blocs(), ou None."""
+    for bloc in blocs:
+        if bloc["nom"] == chemin:
+            trouve = re.search(r"\[S/N: ([^\]]*)\]", bloc["affichage"])
+            if trouve and trouve.group(1) not in ("", "S/N inconnu"):
+                return trouve.group(1)
+    return None
+
+
 def vitesse_usb(chemin_bloc, racine_sys="/sys"):
     """Vitesse négociée en Mbit/s d'un disque USB (480 = USB 2, 5000 et plus
     = USB 3), ou None s'il n'est pas en USB."""
@@ -2963,6 +2975,9 @@ class SuiviDdrescue:
 
     def traiter(self, ligne):
         ligne = ligne.strip()
+        debut = ligne.find("ddrescue: ")
+        if debut >= 0:  # erreur, même collée au bout d'une ligne d'état
+            return ligne[debut:]
         if ligne == "Press Ctrl-C to interrupt":
             return None  # sans objet ici : il y a un bouton « Arrêter »
         if self.MOTIF_PHASE.match(ligne):
@@ -3066,6 +3081,7 @@ POINTS_MONTAGE_PROTEGES = {
 }
 PREFIXES_MONTAGE_LIVE = (
     "/cdrom", "/run/live", "/lib/live/mount", "/run/initramfs/live",
+    "/live",  # antiX et MX Linux (/live/boot-dev)
 )
 
 
@@ -5404,8 +5420,8 @@ def destinations_depuis_lsblk(donnees, disques_exclus, dev_perso=None, dossier_p
         if disque.get("type") != "disk" or chemin_disque in disques_exclus:
             continue
         noeuds = list(descendants(disque))
-        systeme = any(p in POINTS_MONTAGE_PROTEGES or p.startswith(PREFIXES_MONTAGE_LIVE)
-                      for n in noeuds for p in points(n))
+        systeme = bool(points_montage_proteges("\n".join(
+            p.replace(" ", "\\x20") for n in noeuds for p in points(n))))
         for noeud in noeuds:
             dev = noeud.get("path") or "/dev/" + noeud.get("name", "")
             if (noeud.get("fstype") not in FS_DESTINATION
@@ -5532,10 +5548,12 @@ def ouvrir_disque(d):
     while os.path.ismount(point) or (os.path.isdir(point) and os.listdir(point)):
         point, indice = f"{base}{indice}", indice + 1
     os.makedirs(point, exist_ok=True)
-    args = ["mount"]
+    # nosuid,nodev comme udisks : un disque inconnu ne doit pas pouvoir
+    # apporter un programme qui s'exécuterait en administrateur.
+    options = "nosuid,nodev"
     if d["fstype"] in ("ntfs", "vfat", "exfat"):
-        args += ["-o", f"uid={cible[0]},gid={cible[1]}"]
-    res = subprocess.run(args + [d["dev"], point], capture_output=True, text=True, timeout=60)
+        options += f",uid={cible[0]},gid={cible[1]}"
+    res = subprocess.run(["mount", "-o", options, d["dev"], point], capture_output=True, text=True, timeout=60)
     if res.returncode != 0:
         with contextlib.suppress(OSError):
             os.rmdir(point)
@@ -5591,6 +5609,8 @@ class Reperage:
         self.interdits = set(disques_interdits)
         self.etape = "debrancher"
         self.trouve = None
+        self.parti = None
+        self.source_debranchee = False
 
     def observer(self, presents):
         presents = set(presents)
@@ -5598,6 +5618,7 @@ class Reperage:
         nouveaux = presents - self.avant
         if partis & self.interdits:
             self.etape = "erreur_source"
+            self.source_debranchee = True
         elif self.etape == "erreur_source":
             # Disque à sauver rebranché (éventuellement sous un autre nom) :
             # la liste n'est plus fiable, on demande de recommencer.
@@ -5614,6 +5635,7 @@ class Reperage:
             self.etape = "trouve"
         elif partis:
             self.etape = "rebrancher"
+            self.parti = next(iter(partis))
             self.avant = presents
         return self.etape
 
@@ -5716,8 +5738,13 @@ class FenetreDestination(QDialog):
         self.disques_source = set()
         if cible_source:
             self.disques_source = disques_sous_jacents(cible_source) or {cible_source}
+        blocs = lister_blocs()
+        # Rebranché, le disque à sauver peut changer de nom (sda → sdc) : son
+        # numéro de série permet de continuer à l'écarter.
+        self.series_source = {serie_peripherique(d, blocs) for d in self.disques_source} - {None}
+        self.source_debranchee = False
         self.nom_source = " ".join(
-            description_peripherique(d) for d in sorted(self.disques_source)) or "inconnu"
+            description_peripherique(d, blocs) for d in sorted(self.disques_source)) or "inconnu"
 
         layout = QVBoxLayout(self)
         layout.addWidget(QLabel("Choisissez le disque sur lequel copier :"))
@@ -5759,7 +5786,8 @@ class FenetreDestination(QDialog):
 
     def charger(self, disque_a_choisir=None):
         self.liste.clear()
-        destinations = en_arriere_plan(lister_destinations, self.disques_source)
+        destinations = [d for d in en_arriere_plan(lister_destinations, self.disques_source)
+                        if not d["serie"] or d["serie"] not in self.series_source]
         for d in destinations:
             element = QListWidgetItem(texte_destination(d))
             element.setData(Qt.UserRole, d)
@@ -5797,10 +5825,30 @@ class FenetreDestination(QDialog):
                 "Attendez sa fin ou arrêtez-le avant de débrancher un disque.")
             return
         en_arriere_plan(os.sync)  # rien ne doit rester à écrire
+        blocs_avant = lister_blocs()
         fenetre = FenetreReperage(self, self.disques_source, self.nom_source)
         accepte = fenetre.exec_() == QDialog.Accepted
         trouve = fenetre.reperage.trouve if accepte else None
         en_arriere_plan(demonter_orphelins)
+        if fenetre.reperage.source_debranchee:
+            # Nom et montage de la source ont pu changer : tout reprendre.
+            self.source_debranchee = True
+            QMessageBox.warning(
+                self, "Disque à sauver débranché",
+                "Le disque à sauver a été débranché.\n\n"
+                "Rebranchez-le, cliquez sur « Rafraîchir », sélectionnez-le à nouveau,\n"
+                "puis recommencez le choix de la destination.")
+            self.reject()
+            return
+        blocs = lister_blocs()
+        serie_avant = serie_peripherique(fenetre.reperage.parti, blocs_avant)
+        serie_apres = serie_peripherique(trouve, blocs)
+        if trouve and serie_avant and serie_apres and serie_avant != serie_apres:
+            self.charger()
+            self.lbl_info.setText(
+                f"⚠ Vous avez rebranché un AUTRE disque (S/N {serie_apres}) que celui "
+                f"débranché (S/N {serie_avant}). Choisissez vous-même dans la liste.")
+            return
         self.charger(trouve)
         if trouve:
             if self.liste.selectedItems():
@@ -5987,6 +6035,8 @@ class KRecuperationWindow(DialogueAvecNettoyage):
         if fenetre.exec_() == QDialog.Accepted:
             self.dossier_auto = fenetre.chemin if fenetre.automatique else None
             self.txt_dest.setText(fenetre.chemin)
+        elif fenetre.source_debranchee:
+            self.charger_cibles()
 
     def verifier_outils(self):
         photorec = shutil.which("photorec")
@@ -7354,6 +7404,12 @@ class KSauvetageWindow(DialogueAvecNettoyage):
             self.dossier_auto = fenetre.chemin if fenetre.automatique else None
             self.txt_destination.setText(fenetre.chemin)
             self.maj_resume()
+        elif fenetre.source_debranchee:
+            # Les chemins trouvés par la recherche ne sont plus valables.
+            self.resultats = []
+            self.btn_sauver.setEnabled(False)
+            self.lbl_progression.setText("Disque à sauver débranché : relancez la recherche.")
+            self.charger_cibles()
 
     def dossier_existant(self, dest):
         """Le dossier lui-même, ou son parent s'il sera créé par KareDiag."""
@@ -7521,6 +7577,9 @@ class KSauvetageWindow(DialogueAvecNettoyage):
         meme_disque = ("\n⚠ C'est LE MÊME DISQUE : s'il est fatigué, écrire dessus peut "
                        "l'achever.\nChoisissez de préférence un autre disque.\n"
                        if source & cible else "")
+        if not source or not cible:
+            meme_disque = ("\n⚠ KareDiag n'a pas pu vérifier que ce sont deux disques "
+                           "différents.\nVérifiez-le vous-même avant de continuer.\n")
         reponse = QMessageBox.question(
             self, "Lancer la copie ?",
             f"Copier {len(copies)} fichier(s) ({taille_humaine(total_octets)})\n\n"

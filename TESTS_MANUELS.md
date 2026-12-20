@@ -236,3 +236,13 @@ Lecture SMART sur un disque en veille, puis surveillance à 1 s.
    **Attendu** : message « STOP », aucun disque sélectionné.
 5. Lancez la copie. **Attendu** : phrase « DEPUIS ... VERS ... », puis dossier
    `Sauvetage_<date>` créé, qui vous appartient.
+
+### F8. Corrections après la revue de Mistral (8.8.5)
+1. **Session Live MX Linux** : démarrez sur une clé Live MX, puis refaites C1
+   et C2 (formatage et clonage vers la clé Live).
+   **Attendu** : refus immédiat. Si une confirmation apparaît : **Non**.
+   Zone 17 : la clé Live ne doit pas être proposée comme destination.
+2. Zone 17, « Je ne reconnais pas mon disque » : débranchez puis rebranchez le
+   disque **source**. **Attendu** : « STOP », puis retour à la Zone 17. Après
+   « Rafraîchir », la source n'est jamais proposée comme destination, même si
+   son nom a changé (`sda` devenu `sdc`).

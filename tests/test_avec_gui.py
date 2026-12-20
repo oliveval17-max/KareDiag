@@ -93,6 +93,22 @@ class TestArrierePlan(unittest.TestCase):
         fenetre.close()
         self.assertFalse(fenetre.isVisible())
 
+    def test_boite_ouverte_pendant_l_attente_reste_utilisable(self):
+        fermee = []
+
+        def ouvrir():
+            boite = QMessageBox()
+            bouton = boite.addButton(QMessageBox.Ok)
+            QTimer.singleShot(100, lambda: QTest.mouseClick(bouton, Qt.LeftButton))
+            QTimer.singleShot(1500, lambda: boite.done(0))  # secours si bloquée
+            boite.exec_()
+            fermee.append(boite.clickedButton() is bouton)
+
+        QTimer.singleShot(50, ouvrir)
+        kd.executer_commande(["sleep", "0.8"])
+        self.assertTrue(attendre(lambda: fermee, 3))
+        self.assertEqual(fermee, [True])
+
     def test_messages_affiches_dans_le_fil_de_l_interface(self):
         recus = []
 
@@ -353,6 +369,17 @@ class TestZones(unittest.TestCase):
             processus.waitForFinished(2000)
             f.close()
 
+    def test_erreurs_ddrescue_jamais_perdues(self):
+        """Messages réels de ddrescue, y compris collés à une ligne d'état."""
+        for erreur in ("ddrescue: /dev/sdb: Write error: No space left on device",
+                       "ddrescue: /x: Can't open input file: No such file or directory"):
+            suivi = kd.SuiviDdrescue()
+            self.assertIn(erreur, suivi.recevoir(
+                "ipos: 1 MB, non-trimmed: 0 B, current rate: 1 MB/s\n" + erreur + "\n"))
+            suivi = kd.SuiviDdrescue()
+            journal = suivi.recevoir("time since last successful read:    0s" + erreur + "\n")
+            self.assertTrue(any(erreur in x for x in journal))
+
     def test_alerte_liaison_usb2(self):
         with tempfile.TemporaryDirectory() as d:
             os.makedirs(os.path.join(d, "class/block"))
@@ -436,6 +463,71 @@ class TestZones(unittest.TestCase):
         self.assertEqual(reperage.observer({a}), "plusieurs")
         self.assertEqual(reperage.observer({a, b, c}), "recommencer")
         self.assertIsNone(reperage.trouve)
+
+    def test_cle_live_mx_linux_protegee(self):
+        """antiX et MX montent leur clé Live dans /live/boot-dev."""
+        self.assertEqual(kd.points_montage_proteges("/live/boot-dev"), ["/live/boot-dev"])
+        self.assertEqual(kd.points_montage_proteges("/livestock\n/media/x/CLE"), [])
+        live = {"blockdevices": [{"path": "/dev/sdz", "type": "disk", "size": 10 ** 11, "children": [
+            {"path": "/dev/sdz1", "type": "part", "size": 10 ** 11, "fstype": "ext4",
+             "mountpoint": "/live/boot-dev"}]}]}
+        self.assertEqual(kd.destinations_depuis_lsblk(live, set(), None, "/home/x"), [])
+
+    def reperer(self, avant, apres, observations):
+        """Joue « débrancher / rebrancher » ; renvoie la fenêtre de destination."""
+        def blocs(disques):
+            return [{"nom": n, "type": "disk", "parent": None, "taille": 1,
+                     "affichage": f"{n} — M (HDD) [S/N: {serie}] — 1 Go"}
+                    for n, serie in disques.items()]
+
+        def destinations(exclus, disques):
+            return [{"dev": n + "1", "disque": n, "fstype": "ext4", "modele": "M", "serie": serie,
+                     "taille": 1, "etiquette": "", "usb": True, "systeme": False, "point": None,
+                     "libre": None, "lecture_seule": False}
+                    for n, serie in disques.items() if n not in exclus]
+
+        etat = {"disques": avant}
+
+        class FauxReperage:
+            def __init__(self, *_):
+                self.reperage = kd.Reperage(avant, {"/dev/sda"})
+
+            def exec_(self):
+                for presents in observations:
+                    self.reperage.observer(presents)
+                etat["disques"] = apres
+                return QDialog.Accepted if self.reperage.trouve else QDialog.Rejected
+
+        with mock.patch.object(kd, "lister_blocs", lambda: blocs(etat["disques"])), \
+                mock.patch.object(kd, "lister_destinations",
+                                  lambda exclus: destinations(exclus, etat["disques"])), \
+                mock.patch.object(kd, "disques_sous_jacents", lambda c: {"/dev/sda"}), \
+                mock.patch.object(kd, "demonter_orphelins"), \
+                mock.patch.object(kd, "FenetreReperage", FauxReperage), \
+                mock.patch.object(QMessageBox, "warning") as alerte:
+            f = kd.FenetreDestination(None, "/dev/sda1", "Sauvetage")
+            f.reperer()
+            f.alertes = alerte.call_count
+            selection = f.liste.selectedItems()
+            f.choisi = selection[0].data(Qt.UserRole)["disque"] if selection else None
+            f.charger()
+            f.proposes = [f.liste.item(i).data(Qt.UserRole)["disque"]
+                          for i in range(f.liste.count())]
+        return f
+
+    def test_reperage_verifie_l_identite(self):
+        a, b, c = "/dev/sda", "/dev/sdb", "/dev/sdc"
+        # Même disque revenu sous un autre nom : sélectionné.
+        f = self.reperer({a: "S", b: "D"}, {a: "S", c: "D"}, [{a}, {a, c}])
+        self.assertEqual(f.choisi, c)
+        # Un autre disque a été branché à la place : signalé, pas sélectionné.
+        f = self.reperer({a: "S", b: "D"}, {a: "S", c: "AUTRE"}, [{a}, {a, c}])
+        self.assertIsNone(f.choisi)
+        # Disque à sauver débranché, revenu sous le nom sdc : jamais proposé.
+        f = self.reperer({a: "S", b: "D"}, {b: "D", c: "S"}, [{b}, {b, c}])
+        self.assertTrue(f.source_debranchee)
+        self.assertEqual(f.alertes, 1)
+        self.assertEqual(f.proposes, [b])
 
     def test_fenetre_destination(self):
         with tempfile.TemporaryDirectory() as dossier:
