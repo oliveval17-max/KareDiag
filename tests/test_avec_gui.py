@@ -6,6 +6,7 @@ silence mesuré est la durée pendant laquelle la fenêtre était figée.
 À lancer à la main : python3 tests/test_avec_gui.py
 """
 
+import json
 import os
 import subprocess
 import sys
@@ -132,6 +133,83 @@ class TestZones(unittest.TestCase):
         self.assertEqual(info.call_count, 2)
         self.assertEqual(sum("bash" in a for a in lancees), 2)
         fenetre.close()
+
+    def test_deux_tests_smart_suivis_separement(self):
+        def etat(valeur, serie):
+            return json.dumps({"serial_number": serie, "ata_smart_data":
+                               {"self_test": {"status": {"value": valeur}}}})
+
+        commandes = []
+        etats = {"/dev/kdA": etat(0xF7, "A"), "/dev/kdB": etat(0xF2, "B")}
+        refus = []
+
+        def faux_run(args, **kw):
+            commandes.append(args)
+            disque = args[-1]
+            if "-X" in args:
+                sortie = "Self-testing aborted!"
+            elif "-j" in args:
+                sortie = etats[disque]
+            elif disque in refus:
+                sortie = ("Can't start self-test without aborting current test "
+                          "(70% remaining),\nadd '-t force' option to override")
+            else:
+                minutes = 300 if disque == "/dev/kdA" else 90
+                sortie = f"Testing has begun.\nPlease wait {minutes} minutes for test"
+            return subprocess.CompletedProcess(args, 0, sortie, "")
+
+        f = kd.KDiskApp()
+        f.combo_disks.clear()
+        f.combo_disks.addItem("/dev/kdA - WDC Bleu (HDD SATA) [S/N: A]", "/dev/kdA")
+        f.combo_disks.addItem("/dev/kdB - Seagate (HDD SATA) [S/N: B]", "/dev/kdB")
+        f.show()
+
+        def lignes():
+            return f.lbl_tests_smart.text().split("<br>")
+
+        with mock.patch.object(kd.subprocess, "run", faux_run), \
+                mock.patch.object(kd, "est_root", lambda: True), \
+                mock.patch.object(kd.shutil, "which", lambda n: "/bin/" + n), \
+                mock.patch.object(QMessageBox, "question", return_value=QMessageBox.Yes), \
+                mock.patch.object(QMessageBox, "information"), \
+                mock.patch.object(QMessageBox, "warning") as alerte, \
+                mock.patch.object(QMessageBox, "critical") as critique:
+            f.combo_disks.setCurrentIndex(0)
+            f.executer_action_smart("extended")
+            f.combo_disks.setCurrentIndex(1)
+            f.executer_action_smart("extended")
+            self.assertEqual(len(lignes()), 2)
+            self.assertIn("WDC Bleu", lignes()[0])
+            self.assertIn("environ 4 h 59", lignes()[0])
+            self.assertIn("Seagate", lignes()[1])
+            self.assertIn("environ 1 h 29", lignes()[1])
+
+            # Relancer un test déjà en cours ne remet pas son compteur à zéro.
+            fin = f.tests_smart["/dev/kdB"]["fin"]
+            refus.append("/dev/kdB")
+            f.executer_action_smart("extended")
+            self.assertEqual(alerte.call_count, 1)
+            self.assertEqual(f.tests_smart["/dev/kdB"]["fin"], fin)
+
+            # État réel demandé aux disques.
+            for test in f.tests_smart.values():
+                test["prochain_releve"] = 0
+            self.assertTrue(attendre(
+                lambda: "70 %" in lignes()[0] and "20 %" in lignes()[1]))
+
+            # Arrêt : seulement le disque sélectionné.
+            f.arreter_test_smart()
+            self.assertIn(["smartctl", "-X", "/dev/kdB"], commandes)
+            self.assertIn("arrêté", lignes()[1])
+            self.assertEqual(f.tests_smart["/dev/kdA"]["etat"], "en_cours")
+
+            # Fin réelle, avant la durée annoncée.
+            etats["/dev/kdA"] = etat(0x00, "A")
+            f.tests_smart["/dev/kdA"]["prochain_releve"] = 0
+            self.assertTrue(attendre(lambda: "sans erreur" in lignes()[0]))
+            self.assertTrue(attendre(lambda: not f.timer_decompte.isActive(), 3))
+            self.assertEqual(critique.call_count, 0)
+        f.close()
 
     def sauvetage(self, dossier, nombre, taille):
         source = os.path.join(dossier, "src")

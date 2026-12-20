@@ -6167,6 +6167,84 @@ class KClonageWindow(DialogueAvecNettoyage):
 
 
 # ============================================================
+# KareDiag - Suivi des tests SMART (Zones 5 et 14)
+# Le test tourne dans le disque lui-même : KareDiag ne fait que
+# l'interroger. Chaque disque a donc son propre suivi.
+# ============================================================
+def analyser_etat_autotest(sortie_json):
+    """Lit « smartctl -j -i -c -l selftest » : {"etat", "reste", "serie"}.
+
+    etat : "en_cours", "reussi", "arrete", "interrompu", "echec" ou None
+    (indéterminable). reste : pourcentage restant si le test est en cours.
+    """
+    resultat = {"etat": None, "reste": None, "serie": None}
+    try:
+        donnees = json.loads(sortie_json)
+        resultat["serie"] = donnees.get("serial_number")
+        if "nvme_self_test_log" in donnees:
+            journal = donnees["nvme_self_test_log"]
+            if journal["current_self_test_operation"]["value"] != 0:
+                resultat["etat"] = "en_cours"
+                fait = journal.get("current_self_test_completion_percent")
+                if fait is not None:
+                    resultat["reste"] = 100 - int(fait)
+                return resultat
+            code = int(journal["table"][0]["self_test_result"]["value"])
+            resultat["etat"] = {0: "reussi", 1: "arrete", 2: "interrompu",
+                                5: "echec", 6: "echec", 7: "echec",
+                                }.get(code, "interrompu")
+            return resultat
+        valeur = int(donnees["ata_smart_data"]["self_test"]["status"]["value"])
+        code = valeur >> 4
+        if code == 15:
+            resultat["etat"] = "en_cours"
+            resultat["reste"] = (valeur & 0x0F) * 10
+        elif 3 <= code <= 8:
+            resultat["etat"] = "echec"
+        else:
+            resultat["etat"] = {0: "reussi", 1: "arrete", 2: "interrompu"}.get(code)
+    except (ValueError, KeyError, IndexError, TypeError, AttributeError):
+        pass
+    return resultat
+
+
+def duree_lisible(secondes):
+    """3 h 05 min, 12 min 30 s, 45 s."""
+    minutes, sec = divmod(max(0, int(secondes)), 60)
+    heures, minutes = divmod(minutes, 60)
+    if heures:
+        return f"{heures} h {minutes:02d} min"
+    if minutes:
+        return f"{minutes} min {sec:02d} s"
+    return f"{sec} s"
+
+
+def texte_suivi_smart(test, maintenant):
+    """(texte, couleur) de la ligne de Zone 14 d'un test SMART."""
+    fins = {
+        "reussi": ("terminé sans erreur ✅ (détails : « Rapport général »)", "#98c379"),
+        "echec": ("ÉCHEC ❌ le disque signale un défaut : voir « Rapport général »", "#e06c75"),
+        "arrete": ("arrêté avant la fin", "#e5c07b"),
+        "interrompu": ("interrompu (coupure, veille ou réinitialisation du disque)", "#e5c07b"),
+        "absent": ("suivi perdu : un autre disque porte maintenant ce nom", "#e5c07b"),
+    }
+    debut = f"{test['nom']} — {test['type']} : "
+    if test["etat"] in fins:
+        texte, couleur = fins[test["etat"]]
+        return debut + texte, couleur
+    reste = f" (reste {test['reste']} % selon le disque)" if test["reste"] is not None else ""
+    if test["fin"] is None:
+        return debut + "en cours" + reste, "#98c379"
+    secondes = test["fin"] - maintenant
+    if secondes > 0:
+        return debut + "environ " + duree_lisible(secondes) + reste, "#98c379"
+    if test["reste"] is not None:
+        return debut + "plus long que prévu" + reste, "#e5c07b"
+    return (debut + "durée annoncée écoulée, vérifiez avec « Rapport général »",
+            "#e5c07b")
+
+
+# ============================================================
 # KareDiag - Fenêtre de sauvetage de documents (Zone 17)
 # Recherche par formats et copie vers un disque annexe.
 # ============================================================
@@ -6936,6 +7014,11 @@ class KDiskApp(QMainWindow):
         layout_z5_n1.addWidget(self.btn_smart_read)
         layout_z5_n1.addWidget(self.btn_smart_quick)
         layout_z5_n1.addWidget(self.btn_smart_ext)
+        self.btn_smart_stop = QPushButton("⏹ Arrêter le test")
+        self.btn_smart_stop.setToolTip(
+            "Arrête le test SMART du disque choisi en Zone 2.")
+        self.btn_smart_stop.clicked.connect(self.arreter_test_smart)
+        layout_z5_n1.addWidget(self.btn_smart_stop)
         layout_zone5.addLayout(layout_z5_n1)
 
         layout_z5_n2 = QHBoxLayout()
@@ -7141,14 +7224,24 @@ class KDiskApp(QMainWindow):
         # ZONE 14 : Décompte de temps des opérations
         # ==========================================
         self.group_zone14 = QGroupBox(" Zone 14 : Décompte de temps des opérations ")
-        layout_zone14 = QHBoxLayout()
+        layout_zone14 = QVBoxLayout()
+        self.ligne_operation = QWidget()
+        layout_operation = QHBoxLayout(self.ligne_operation)
+        layout_operation.setContentsMargins(0, 0, 0, 0)
 
         self.lbl_countdown_title = QLabel("Temps restant :")
         self.lbl_countdown_val = QLabel("En attente d'opération...")
         self.lbl_countdown_val.setStyleSheet("color: #98c379; font-weight: bold;")
 
-        layout_zone14.addWidget(self.lbl_countdown_title)
-        layout_zone14.addWidget(self.lbl_countdown_val, stretch=1)
+        layout_operation.addWidget(self.lbl_countdown_title)
+        layout_operation.addWidget(self.lbl_countdown_val, stretch=1)
+        layout_zone14.addWidget(self.ligne_operation)
+        # Une ligne par disque testé, indépendante du formatage.
+        self.lbl_tests_smart = QLabel("")
+        self.lbl_tests_smart.setTextFormat(Qt.RichText)
+        self.lbl_tests_smart.setWordWrap(True)
+        self.lbl_tests_smart.hide()
+        layout_zone14.addWidget(self.lbl_tests_smart)
         self.group_zone14.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Fixed)
         self.group_zone14.setLayout(layout_zone14)
         main_layout.addWidget(self.group_zone14)
@@ -7156,7 +7249,9 @@ class KDiskApp(QMainWindow):
 
         self.timer_decompte = QTimer(self)
         self.timer_decompte.timeout.connect(self.tic_decompte)
-        self.secondes_restantes = 0
+        self.tests_smart = {}  # chemin du disque -> suivi de son test
+        self.fil_smart = None
+        self.formatage_affiche = False
 
         # ==========================================
         # ZONE 15 : Surveillance des capteurs et vitesse du CPU
@@ -7475,8 +7570,11 @@ class KDiskApp(QMainWindow):
                 self.lbl_warning_format.setStyleSheet("font-weight: bold; color: #e5c07b;")
                 # Zone 14 : durée non prévisible, on affiche donc un message
                 # informatif plutôt qu'un décompte.
-                self.timer_decompte.stop()
-                self.secondes_restantes = 0
+                # Les tests SMART des autres disques gardent leur propre ligne.
+                self.tests_smart.pop(disque, None)
+                self.formatage_affiche = True
+                self.ligne_operation.show()
+                self.afficher_tests_smart()
                 self.lbl_countdown_title.setText("Formatage :")
                 self.lbl_countdown_val.setText(
                     f"en cours sur {disque} — durée non prévisible (jusqu'à ~30 min selon le disque)"
@@ -7561,27 +7659,9 @@ class KDiskApp(QMainWindow):
                     return
                 self.ouvrir_fenetre_rapport(f"Lecture SMART - {disque}", res.stdout)
             elif action == "quick":
-                cmd = prefixe_privilege() + ["smartctl", "-t", "short", disque]
-                res = executer_commande(cmd, capture_output=True, text=True)
-                if not res.stdout:
-                    QMessageBox.critical(
-                        self, "Erreur SMART",
-                        res.stderr or "Impossible de lancer le test rapide."
-                    )
-                    return
-                self.demarrer_decompte(self.extraire_duree_test(res.stdout, 2))
-                QMessageBox.information(self, "Test SMART Rapide", f"Test lancé sur {disque}.\n{res.stdout}")
+                self.lancer_test_smart(disque, "short", "test rapide", 2)
             elif action == "extended":
-                cmd = prefixe_privilege() + ["smartctl", "-t", "long", disque]
-                res = executer_commande(cmd, capture_output=True, text=True)
-                if not res.stdout:
-                    QMessageBox.critical(
-                        self, "Erreur SMART",
-                        res.stderr or "Impossible de lancer le test étendu."
-                    )
-                    return
-                self.demarrer_decompte(self.extraire_duree_test(res.stdout, 120))
-                QMessageBox.information(self, "Test SMART Étendu", f"Test long lancé sur {disque}.\n{res.stdout}")
+                self.lancer_test_smart(disque, "long", "test étendu", 120)
         except Exception as e:
             QMessageBox.critical(self, "Erreur", f"Impossible d'exécuter la commande SMART :\n{e}")
 
@@ -7591,21 +7671,136 @@ class KDiskApp(QMainWindow):
             return int(correspondance.group(1))
         return valeur_defaut_minutes
 
-    def demarrer_decompte(self, minutes):
-        self.secondes_restantes = int(minutes * 60)
-        self.tic_decompte()
+    def lancer_test_smart(self, disque, option, type_test, duree_defaut):
+        res = executer_commande(
+            prefixe_privilege() + ["smartctl", "-t", option, disque],
+            capture_output=True, text=True)
+        sortie = (res.stdout or "") + (res.stderr or "")
+        if "has begun" in sortie:
+            self.suivre_test_smart(
+                disque, type_test, self.extraire_duree_test(sortie, duree_defaut))
+            QMessageBox.information(
+                self, "Test SMART lancé",
+                f"{type_test.capitalize()} lancé sur {self.nom_disque(disque)}.\n\n"
+                "Le test se déroule dans le disque : il continue même si vous "
+                "fermez KareDiag. Suivi en Zone 14.")
+        elif "without aborting current test" in sortie:
+            # Test lancé plus tôt (ou avant un redémarrage de KareDiag) : on
+            # garde son suivi, sans remettre son compteur à zéro.
+            if self.tests_smart.get(disque, {}).get("etat") != "en_cours":
+                self.suivre_test_smart(disque, "test SMART", None)
+            QMessageBox.warning(
+                self, "Test déjà en cours",
+                f"Un test SMART est déjà en cours sur {self.nom_disque(disque)}.\n"
+                "Attendez sa fin (Zone 14) ou arrêtez-le avec "
+                "« Arrêter le test ».")
+        else:
+            QMessageBox.critical(
+                self, "Erreur SMART",
+                f"Le test n'a pas démarré sur {disque}.\n\n"
+                + (sortie.strip() or "smartctl n'a rien répondu."))
+
+    def nom_disque(self, disque):
+        """« /dev/sdb - WDC WD10EZEX » : de quoi distinguer deux disques."""
+        idx = self.combo_disks.findData(disque)
+        return self.combo_disks.itemText(idx).split(" (")[0] if idx >= 0 else disque
+
+    def suivre_test_smart(self, disque, type_test, minutes):
+        fin = None if minutes is None else time.monotonic() + minutes * 60
+        self.tests_smart[disque] = {
+            "nom": self.nom_disque(disque), "type": type_test, "fin": fin,
+            "etat": "en_cours", "reste": None, "serie": None,
+            "prochain_releve": time.monotonic() + (60 if minutes else 1),
+        }
         self.timer_decompte.start(1000)
+        self.afficher_tests_smart()
+
+    def arreter_test_smart(self):
+        disque = self.extraire_chemin_disque()
+        if not disque:
+            QMessageBox.warning(self, "Erreur", "Veuillez sélectionner un disque cible.")
+            return
+        if not self.verifier_smartctl():
+            return
+        nom = self.nom_disque(disque)
+        reponse = QMessageBox.question(
+            self, "Arrêter le test SMART",
+            f"Arrêter le test SMART en cours sur :\n{nom} ?\n\n"
+            "Sans danger pour le disque et ses données, mais le test devra "
+            "être refait en entier.",
+            QMessageBox.Yes | QMessageBox.No, QMessageBox.No)
+        if reponse != QMessageBox.Yes:
+            return
+        try:
+            res = executer_commande(
+                prefixe_privilege() + ["smartctl", "-X", disque],
+                capture_output=True, text=True)
+        except Exception as e:
+            QMessageBox.critical(self, "Erreur", f"Impossible d'arrêter le test :\n{e}")
+            return
+        sortie = (res.stdout or "") + (res.stderr or "")
+        if "aborted" not in sortie.lower():
+            QMessageBox.critical(
+                self, "Arrêt impossible",
+                f"Le test n'a pas pu être arrêté sur {nom}.\n\n"
+                + (sortie.strip() or "smartctl n'a rien répondu."))
+            return
+        if disque in self.tests_smart:
+            self.tests_smart[disque]["etat"] = "arrete"
+            self.afficher_tests_smart()
+        QMessageBox.information(
+            self, "Arrêt demandé", f"Plus aucun test SMART en cours sur {nom}.")
 
     def tic_decompte(self):
-        if self.secondes_restantes <= 0:
+        self.afficher_tests_smart()
+        en_cours = {d: t for d, t in self.tests_smart.items() if t["etat"] == "en_cours"}
+        if not en_cours:
             self.timer_decompte.stop()
-            self.lbl_countdown_val.setText(
-                "Test SMART terminé — lancez « Lecture SMART » pour consulter les résultats."
-            )
             return
-        minutes, secondes = divmod(self.secondes_restantes, 60)
-        self.lbl_countdown_val.setText(f"{minutes:02d}:{secondes:02d}")
-        self.secondes_restantes -= 1
+        # L'état réel est demandé au disque une fois par minute, en fond. En
+        # mode restreint, ce serait un mot de passe par minute : on s'en passe.
+        if self.fil_smart is not None or not est_root():
+            return
+        maintenant = time.monotonic()
+        for disque, test in en_cours.items():
+            if maintenant >= test["prochain_releve"]:
+                test["prochain_releve"] = maintenant + 60
+                fil = FilDeFond(lambda d=disque: subprocess.run(
+                    ["smartctl", "-j", "-i", "-c", "-l", "selftest", d],
+                    capture_output=True, text=True, timeout=10).stdout)
+                self.fil_smart = fil
+                self.releve_smart = test
+                fil.finished.connect(self.releve_smart_termine)
+                fil.start()
+                return  # un seul disque à la fois
+
+    def releve_smart_termine(self):
+        fil, self.fil_smart = self.fil_smart, None
+        test = self.releve_smart
+        if fil is None or fil.erreur is not None or test["etat"] != "en_cours":
+            return  # relevé impossible, ou test arrêté entre-temps
+        releve = analyser_etat_autotest(fil.resultat)
+        if releve["serie"]:
+            if test["serie"] and test["serie"] != releve["serie"]:
+                test["etat"] = "absent"
+                self.afficher_tests_smart()
+                return
+            test["serie"] = releve["serie"]
+        if releve["etat"] is not None:
+            test["etat"] = releve["etat"]
+            test["reste"] = releve["reste"]
+        self.afficher_tests_smart()
+
+    def afficher_tests_smart(self):
+        maintenant = time.monotonic()
+        lignes = []
+        for disque in sorted(self.tests_smart):
+            texte, couleur = texte_suivi_smart(self.tests_smart[disque], maintenant)
+            lignes.append(f'<span style="color:{couleur}; font-weight:bold;">'
+                          f'{escape(texte)}</span>')
+        self.lbl_tests_smart.setText("<br>".join(lignes))
+        self.lbl_tests_smart.setVisible(bool(lignes))
+        self.ligne_operation.setVisible(self.formatage_affiche or not lignes)
 
     # ==========================================
     # ZONE 15 : OUVERTURE DE LA SURVEILLANCE

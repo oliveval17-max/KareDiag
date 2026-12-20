@@ -207,3 +207,11 @@ Copiez plusieurs Go, puis recommencez et cliquez **Arrêter** en cours de route.
 ### F4. SMART (Zone 5) et capteurs (Zone 15)
 Lecture SMART sur un disque en veille, puis surveillance à 1 s.
 **Attendu** : aucune fenêtre grisée « ne répond pas ».
+
+### F5. Deux tests SMART en même temps (Zones 5 et 14)
+1. Lancez un test étendu sur deux disques de test différents.
+   **Attendu** : deux lignes en Zone 14, avec le nom et le modèle de chaque
+   disque. Après une à deux minutes, le pourcentage restant apparaît.
+2. Choisissez un des deux disques en Zone 2, puis « Arrêter le test ».
+   **Attendu** : seul ce disque passe à « arrêté avant la fin ».
+   Contrôle : `sudo smartctl -c /dev/sdX` sur les deux disques.

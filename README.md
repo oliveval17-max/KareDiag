@@ -57,7 +57,7 @@ Remarques, bugs et idées sont les bienvenus : [ouvrir un ticket](https://github
 | 11 | Vérification des mises à jour et paquets | à la demande | Contrôles APT/DPKG : listes, mises à jour disponibles, paquets brisés et orphelins |
 | 12 | Journal d'exécution direct | non | Journal système en direct (journalctl) : filtres, priorités, colorisation, export |
 | 13 | Détection des signes d'alerte | non | Scan du journal et du matériel : unités en échec, erreurs de disques, OOM, surchauffe, partitions saturées — filtre intelligent des faux positifs Live ISO (casper/live-boot) et des bruits bénins du noyau |
-| 14 | Décompte de temps des opérations | 🔒 | Chrono des tests SMART (durée annoncée) ; pendant un **formatage** : message d'état (en cours / terminé / échoué — durée non prévisible) |
+| 14 | Décompte de temps des opérations | 🔒 | Suivi des tests SMART, **une ligne par disque** (durée annoncée et pourcentage restant donné par le disque) ; pendant un **formatage** : message d'état (en cours / terminé / échoué — durée non prévisible) |
 | 15 | Surveillance capteurs et CPU | non | **Temps réel** : fréquences des cœurs, charge, températures, ventilateurs, tensions (annuaire par puce + `/etc/sensors3.conf`), puissances et **GPU NVIDIA** (nvidia-smi). Fenêtre dédiée + export CSV |
 | 16 | Guide de récupération de données | non | Guide intégré du novice : vrai/faux du formatage (rapide = récupérable, complet = zéros, SSD = TRIM), **règle n°1 (ne rien écrire sur le disque)**, protocole recommandé (SMART → clone image → TestDisk → PhotoRec → sauvetage), quand appeler un professionnel |
 | 17 | Sauvetage de documents | à la demande (montage) | Recherche par formats cochés (.jpg, .png, .svg, .xcf, .pdf, .doc, .odt, .flac, .mp4…) et copie vers un disque annexe ; **montage lecture seule** du disque fatigué recommandé, dossiers système exclus, **corbeilles exclues par défaut** (case « Inclure les corbeilles » pour les récupérer), fichiers illisibles sautés et tracés, rapport de sauvetage écrit sur la destination |
@@ -160,6 +160,10 @@ Rechargez KareDiag : la Zone 15 remonte températures, ventilateurs et tensions.
 **J'ai lancé KareDiag avec sudo et le lanceur ne s'installe pas.** C'est voulu : avec sudo, KareDiag refuse d'écrire dans vos fichiers personnels. Lancez-le **sans sudo** — il s'élève lui-même proprement.
 
 **Puis-je cloner un disque de 1 To vers un disque plus petit ?** Pas avec la Zone 4 : elle copie secteur par secteur et exige une destination au moins aussi grande que la source. Pour ne copier que les données utilisées (clonage « intelligent »), utilisez **Clonezilla** ; c'est volontairement hors du périmètre de KareDiag, qui reste simple. Sur un disque défaillant, faites d'abord l'image complète avec la Zone 4, puis travaillez sur la copie.
+
+**Mon clavier ou ma souris sans fil saccade pendant une opération.** Un disque USB 3 peut brouiller les récepteurs sans fil 2,4 GHz. Branchez le récepteur sur un port USB 2, avec une rallonge, à environ un mètre des disques.
+
+**Puis-je fermer KareDiag pendant un test SMART ?** Oui : le test se déroule dans le disque et continue tout seul. Pour l'arrêter, choisissez le disque en Zone 2 puis « Arrêter le test » en Zone 5. Plusieurs disques peuvent être testés en même temps, chacun a sa ligne en Zone 14.
 
 **Mon GPU NVIDIA n'apparaît pas.** Vérifiez `nvidia-smi` en terminal. Sans pilote NVIDIA installé, la section GPU est absente de la Zone 15 (comportement normal).
 
