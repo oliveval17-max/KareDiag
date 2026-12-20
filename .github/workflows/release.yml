@@ -58,14 +58,14 @@ jobs:
           $SHA  $DEB
           \`\`\`
 
-          ## Prerequis (Debian / Ubuntu / Mint / Kaisen)
+          ## Prerequis (Debian / Ubuntu / Mint / MX Linux / Zorin OS)
           \`\`\`bash
           sudo apt install python3 python3-pyqt5 policykit-1 smartmontools \\
               gddrescue testdisk hdparm lm-sensors nvme-cli parted util-linux \\
               dosfstools ntfs-3g
           \`\`\`
 
-          KareDiag — oliveval17-max avec Mistral Vibe Code 🇫🇷
+          KareDiag — oliveval17-max avec Mistral Vibe Code et Claude (Anthropic) 🇫🇷
           EOF
 
           if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
