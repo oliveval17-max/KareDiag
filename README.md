@@ -193,8 +193,32 @@ Rechargez KareDiag : la Zone 15 remonte températures, ventilateurs et tensions.
 - [ ] **Tests destructifs en réel sur disques NVMe / M.2** (protocole : [TESTS_MANUELS.md](TESTS_MANUELS.md), section E) — à faire
 - [x] Rapport SMART en clair : verdict honnête, lexique, copie pour une IA (8.8.10)
 - [x] Opérations longues (formatage, suppression de partitions, SMART, audit, sauvetage) en **arrière-plan**, en priorité basse pour que le PC reste utilisable
-- [ ] **Découpage** de `karediag.py` en modules, puis passage à **PyQt6** — maintenance à long terme
+- [ ] **8.9 — Découpage** de `karediag.py` en modules **et rangement de l'interface** (voir ci-dessous), testés ensemble
+- [ ] Passage à **PyQt6** — maintenance à long terme
 - [ ] Montage **en lecture seule d'une image disque** (explorer/extraire une image .img sans re-cloner) — en suspens
+
+### Règle des nouvelles fonctions
+
+KareDiag fait déjà beaucoup, surtout pour un débutant. Depuis la 8.8.10, **on n'ajoute plus de fonction par défaut**. Deux portes :
+
+- **Toujours ouverte** : corrections de bugs, sécurité des données, clarté des messages, fiabilité. Corriger un défaut n'est pas « ajouter une fonction ».
+- **Presque fermée** : les nouvelles fonctions. Une idée n'entre que si elle répond **oui aux quatre questions** :
+  1. Sert-elle **la mission** : aider un débutant à mettre ses données à l'abri ?
+  2. Répond-elle à un **besoin constaté** (testeur, cas réel), et pas à un « ce serait bien » ?
+  3. **Aucun outil reconnu** ne le fait-il déjà mieux ? Sinon, on l'indique dans le guide au lieu de le refaire (comme Clonezilla ou Reclaim).
+  4. Vaut-elle **ce qu'elle coûte** en complexité, en tests et en maintenance ?
+
+Exemple : l'aperçu des fichiers récupérés par PhotoRec a été écarté (le but est de sauver, pas de trier).
+
+### Rangement prévu de l'interface (8.9)
+
+On ne supprime rien : on range. Au démarrage, le débutant voit **6 étapes dans l'ordre** au lieu de 18 zones. Trois onglets :
+
+- **« Sauver mes données »** (ouvert au démarrage) : Étape 1 choisir le disque · Étape 2 vérifier sa santé (SMART, « Comprendre ce rapport ») · Étape 3 cloner · Étape 4 récupérer les fichiers effacés (PhotoRec, TestDisk) · Étape 5 copier ses documents · Étape 6 guide et suivi des opérations.
+- **« Préparer un disque »** : formatage, suppression des partitions, parcage des têtes, dépannage avancé. Les opérations qui effacent sont séparées de celles qui sauvent.
+- **« Outils système (avancé) »** : périphériques, audit et comparaison, mises à jour, journal, alertes, capteurs.
+
+L'authentification reste en haut et la conception en bas. Les numéros de zones disparaissent de l'affichage (« Étape N » dans le premier onglet, simples titres ailleurs) ; le guide, ce README et `TESTS_MANUELS.md` seront réécrits avec ce vocabulaire. Si c'est trop lourd, on garde les numéros en interne.
 
 ---
 
