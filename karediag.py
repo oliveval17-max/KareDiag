@@ -7424,6 +7424,11 @@ LEXIQUE_SMART = {
     188: ("Commandes sans réponse", "Le disque n'a pas répondu à temps. Souvent dû au câble, "
           "à l'alimentation ou à l'adaptateur USB.", None),
     190: ("Température de l'air", "Température mesurée dans le disque.", None),
+    192: ("Retraits d'urgence des têtes", "Fois où les têtes ont dû se ranger en urgence, "
+          "souvent lors d'une coupure de courant.", None),
+    193: ("Parcages des têtes", "Fois où les têtes de lecture se sont rangées pour économiser "
+          "l'énergie. Chaque parcage use un peu la mécanique ; la valeur normalisée descend "
+          "vers 0 avec l'usure.", None),
     194: ("Température", "Température du disque.", None),
     196: ("Remplacements de secteurs", "Nombre d'opérations de remplacement de zones abîmées.",
           "rouge"),
@@ -7442,6 +7447,8 @@ LEXIQUE_SMART = {
     242: ("Données lues", "Quantité totale de données lues.", None),
 }
 ATTRIBUTS_USURE_SSD = (177, 202, 231, 233)  # valeur normalisée : 100 = neuf
+ATTRIBUTS_USURE_MECANIQUE = (193,)          # valeur normalisée : descend vers 0
+ATTRIBUTS_TEMPERATURE = (190, 194)
 HEURES_DISQUE_AGE = 40000                   # environ 4 ans et demi allumé en continu
 
 VERDICTS_SMART = {
@@ -7507,15 +7514,30 @@ def analyser_sante_smart(donnees):
         # « now » / « past » en JSON (libellés du rapport texte acceptés aussi).
         if echec in ("now", "FAILING_NOW"):
             niveau = "rouge"
-            raisons["rouge"].append(f"{nom} : sous le seuil de panne fixé par le fabricant.")
+            if numero in ATTRIBUTS_TEMPERATURE:
+                raisons["rouge"].append(f"{nom} : le disque chauffe au-delà de la limite "
+                                        "fixée par le fabricant.")
+            else:
+                raisons["rouge"].append(f"{nom} : a atteint le seuil de panne fixé par le "
+                                        "fabricant.")
         elif echec in ("past", "In_the_past") and niveau is None:
             niveau = "orange"
-            raisons["orange"].append(f"{nom} : est passé sous le seuil de panne par le passé.")
+            if numero in ATTRIBUTS_TEMPERATURE:
+                raisons["orange"].append(f"{nom} : le disque a déjà chauffé au-delà de la "
+                                         "limite fixée par le fabricant.")
+            else:
+                raisons["orange"].append(f"{nom} : a déjà atteint le seuil de panne fixé par "
+                                         "le fabricant, par le passé.")
         if numero in ATTRIBUTS_USURE_SSD and isinstance(a.get("value"), int) \
                 and a["value"] <= 10 and niveau is None:
             niveau = "orange"
             raisons["orange"].append(f"{nom} : la mémoire est presque usée "
                                      f"(valeur {a['value']} sur 100).")
+        if numero in ATTRIBUTS_USURE_MECANIQUE and isinstance(a.get("value"), int) \
+                and a["value"] <= 10 and niveau is None:
+            niveau = "orange"
+            raisons["orange"].append(f"{nom} : {brut}. La mécanique des têtes est très usée "
+                                     f"(valeur {a['value']}, elle descend vers 0).")
         valeur = (a.get("raw") or {}).get("string", "?")
         lignes.append((f"{nom} (n°{numero})", valeur, explication, niveau))
 
@@ -7677,6 +7699,7 @@ class KSauvetageWindow(DialogueAvecNettoyage):
         self.process_recherche = None
         self.resultats = []
         self.racine_recherche = None
+        self.description_source = None
         self.arret = False
         self.point_montage_karediag = None
         self.dev_mis_en_ro = None
@@ -8228,6 +8251,7 @@ class KSauvetageWindow(DialogueAvecNettoyage):
             QMessageBox.No if doute else QMessageBox.Yes)
         if reponse != QMessageBox.Yes:
             return
+        self.description_source = nommer(source, racine)
         if dest != existant:
             try:
                 creer_dossier_destination(dest)
@@ -8288,6 +8312,9 @@ class KSauvetageWindow(DialogueAvecNettoyage):
                 f.write(f"KareDiag V-{VERSION_APPLICATION} — Rapport de sauvetage de documents (Zone 17)\n")
                 f.write(f"Date : {datetime.now().strftime('%d/%m/%Y %H:%M:%S')}\n")
                 f.write(f"Source : {self.racine_recherche}\n")
+                description = self.description_source
+                if description and description != self.racine_recherche:
+                    f.write("Disque source :\n    " + description.replace("\n", "\n    ") + "\n")
                 f.write(f"Destination : {dest}\n")
                 f.write(f"Fichiers copiés : {copies_ok}/{total} ({taille_humaine(octets_ok)})\n")
                 f.write(f"Fichiers illisibles sautés : {len(erreurs)}\n")

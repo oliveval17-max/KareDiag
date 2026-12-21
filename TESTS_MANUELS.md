@@ -330,3 +330,8 @@ décocher » quand toutes les cases le sont.
 ### G5. Guide (Zone 16)
 **Attendu** : un paragraphe présente Reclaim, ses limites (pas d'ext4,
 préversion) et précise qu'il ne fait pas partie de KareDiag.
+
+### G6. Rapport de sauvetage (Zone 17)
+Faites une petite copie avec la Zone 17. **Attendu** : le fichier
+`rapport_sauvetage_karediag.txt` contient une ligne « Disque source : » avec
+le modèle et le numéro de série du disque d'où viennent les fichiers.

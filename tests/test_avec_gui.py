@@ -184,6 +184,36 @@ class TestComprendreSmart(unittest.TestCase):
             self.assertEqual(analyse["lignes"][0][3], "rouge")  # le plus grave en tête
             self.assertIn(str(brut), " ".join(analyse["raisons"]))
 
+    def test_vrai_disque_use_d_un_testeur(self):
+        """Rapport réel envoyé par un testeur : la 8.8.9 disait « BON »."""
+        chemin = os.path.join(os.path.dirname(__file__), "donnees", "smart_hdd_use_testeur.txt")
+        table = []
+        with open(chemin, encoding="utf-8") as f:
+            for ligne in f:
+                champs = ligne.split()
+                if len(champs) >= 10 and champs[0].isdigit():
+                    echec = "" if champs[8] == "-" else champs[8]
+                    table.append(attribut(int(champs[0]), champs[1], " ".join(champs[9:]),
+                                          valeur=int(champs[3]), seuil=int(champs[5]),
+                                          echec=echec))
+        self.assertEqual(len(table), 20)
+        donnees = {"smart_status": {"passed": True}, "rotation_rate": 7200,
+                   "power_on_time": {"hours": 33597}, "temperature": {"current": 25},
+                   "ata_smart_attributes": {"table": table}}
+        analyse = kd.analyser_sante_smart(donnees)
+        self.assertEqual(analyse["verdict"], "rouge")
+        raisons = " ".join(analyse["raisons"])
+        for attendu in ("111", "70", "64", "chauffé", "638774"):
+            self.assertIn(attendu, raisons)
+        self.assertNotIn("passé sous le seuil", raisons)
+        niveaux = {nom: niveau for nom, _, _, niveau in analyse["lignes"]}
+        self.assertEqual(niveaux["Parcages des têtes (n°193)"], "orange")
+        self.assertIsNone(niveaux["Erreurs de lecture brutes (n°1)"])  # Seagate : sans gravité
+
+    def test_parcages_normaux_sans_alerte(self):
+        donnees = disque_sata(attribut(193, "Load_Cycle_Count", 15000, valeur=95, seuil=0))
+        self.assertEqual(self.verdict(donnees), "blanc")
+
     def test_cas_rouges(self):
         self.assertEqual(self.verdict(disque_sata(passe=False)), "rouge")
         donnees = disque_sata()
@@ -1067,6 +1097,10 @@ class TestZones(unittest.TestCase):
                         open(os.path.join(dest, f"f{i}.jpg"), "rb") as c:
                     self.assertEqual(a.read(), c.read())
             self.assertTrue(f.btn_sauver.isEnabled())
+            with open(os.path.join(dest, "rapport_sauvetage_karediag.txt"), encoding="utf-8") as r:
+                rapport = r.read()
+            self.assertIn("Disque source :", rapport)
+            self.assertIn("/dev/kd-source", rapport)
             f.close()
 
     def test_sauvetage_arret_par_le_bouton(self):
