@@ -9,4 +9,21 @@ if command -v gtk-update-icon-cache >/dev/null 2>&1; then
     gtk-update-icon-cache -q -f -t /usr/share/icons/hicolor 2>/dev/null || true
 fi
 
+# Lanceurs personnels écrits par une copie de KareDiag lancée hors paquet
+# (avant la 8.8.10) : ils masquent celui du paquet dans le menu et peuvent
+# relancer une ancienne version. Seuls ceux écrits par KareDiag sont retirés.
+for lanceur in /home/*/.local/share/applications/karediag.desktop \
+               /root/.local/share/applications/karediag.desktop; do
+    [ -f "$lanceur" ] && [ ! -L "$lanceur" ] || continue
+    grep -qx 'Name=KareDiag' "$lanceur" || continue
+    grep -qx 'Exec=python3 ".*karediag\.py"' "$lanceur" || continue
+    ancien="$(sed -n 's/^Exec=python3 "\(.*\)"$/\1/p' "$lanceur")"
+    rm -f "$lanceur" || continue
+    if [ "$ancien" != "/usr/share/karediag/karediag.py" ]; then
+        echo "KareDiag : ancien raccourci du menu retiré ($lanceur)."
+        echo "           Il lançait une autre copie : $ancien"
+        echo "           Vous pouvez supprimer cette copie si vous ne l'utilisez plus."
+    fi
+done
+
 exit 0

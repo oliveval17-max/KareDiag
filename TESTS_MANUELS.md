@@ -26,7 +26,7 @@ pas la version déjà installée par le paquet.
 n'êtes pas root, c'est normal), puis la fenêtre KareDiag s'ouvre après la
 demande de mot de passe habituelle.
 
-## A. Tests sans risque (Mint ou Kaisen)
+## A. Tests sans risque (Mint, MX Linux ou Zorin OS)
 
 ### A1. Propriété des fichiers après un audit
 1. Zone 9 : lancez un audit.
@@ -35,10 +35,10 @@ demande de mot de passe habituelle.
 **Attendu** : le propriétaire est **votre nom d'utilisateur**, pas `root`.
 
 ### A2. Lanceur et icône
-Dans un terminal : `ls -la ~/.local/share/applications/karediag.desktop`
-
-**Attendu** : propriétaire = votre nom d'utilisateur. Le lanceur « KareDiag »
-apparaît dans le menu avec son icône.
+KareDiag installé par le paquet : le lanceur « KareDiag » apparaît **une seule
+fois** dans le menu, avec son icône, et ouvre la version installée.
+`ls ~/.local/share/applications/karediag.desktop` doit répondre que le fichier
+n'existe pas (depuis la 8.8.10, seul le lanceur du paquet est utilisé).
 
 ### A3. Historique corrompu : rien n'est perdu
 1. Fermez KareDiag.
@@ -107,10 +107,10 @@ Formatez directement la clé de test : `sudo mkfs.ext4 -F /dev/sdX` (le disque
 entier, **pas** sdX1). Zone 17, « Rafraîchir ». **Attendu** : `/dev/sdX`
 apparaît dans la liste.
 
-## C. Spécifique session Live (Kaisen sur clé)
+## C. Spécifique session Live (MX Linux ou Zorin OS sur clé)
 
 ### C1. La clé de démarrage est protégée
-1. Démarrez Kaisen en Live depuis votre clé.
+1. Démarrez en Live depuis votre clé (MX Linux, Zorin OS...).
 2. Zone 7 : sélectionnez **le disque de la clé Live** comme cible, puis
    lancez le formatage ou la suppression des partitions.
 
@@ -121,6 +121,38 @@ support de démarrage (clé Live) », **avant** toute confirmation.
 
 ### C2. Même vérification en clonage
 Zone 4 : choisissez la clé Live comme **destination**. **Attendu** : refus.
+
+
+## G. Version 8.8.10
+
+### G1. « Comprendre ce rapport » (Zone 5)
+1. Disque **sain** : choisissez-le en Zone 2, puis « Comprendre ce rapport ».
+   **Attendu** : « ⚪ Aucun signe d'alerte détecté », jamais « BON », et le
+   lexique de ses attributs en français.
+2. Disque **avec des secteurs réalloués ou en attente** (s'il en traîne un).
+   **Attendu** : « 🔴 Arrêtez d'utiliser ce disque », raison affichée en haut.
+   Notez la valeur de « Secteurs réalloués » et comparez avec « Rapport général ».
+3. Un **SSD** ou un **NVMe** si vous en avez un. **Attendu** : verdict cohérent,
+   lexique lisible (usure, réserve, erreurs de données).
+4. Disque derrière l'adaptateur Realtek RTL9201 : le verdict doit s'afficher.
+5. « Copier pour une IA », puis collez dans un éditeur de texte.
+   **Attendu** : consigne en tête, rapport complet, **aucun numéro de série**
+   (ni « Serial Number », ni « LU WWN »). Si rien ne se colle, essayez
+   « Enregistrer pour une IA (.txt) » : un fichier apparaît sur le bureau.
+
+### G2. Ancien raccourci du menu
+1. Recréez la situation de la 8.6.6 : `mkdir -p ~/KD-ancien && cp /usr/share/karediag/karediag.py ~/KD-ancien/`
+   puis `python3 ~/KD-ancien/karediag.py` une fois, et refermez-le.
+2. Installez le paquet 8.8.10.
+   **Attendu** : le message « ancien raccourci du menu retiré », puis
+   KareDiag ouvert depuis le menu affiche 8.8.10 en Zone 18.
+3. Relancez `python3 ~/KD-ancien/karediag.py`. **Attendu** : si sa version
+   diffère, un avertissement indique la version du paquet installé.
+   Puis `rm -r ~/KD-ancien`.
+
+### G3. Guide (Zone 16)
+**Attendu** : un paragraphe présente Reclaim, ses limites (pas d'ext4,
+préversion) et précise qu'il ne fait pas partie de KareDiag.
 
 ## Que m'envoyer
 - Pour chaque test : OK / KO / pas testé.

@@ -1,6 +1,6 @@
 # 🩺 KareDiag
 
-**KareDiag V-8.8.9** — Logiciel de maintenance, de diagnostic et de sauvetage de disques pour Linux, en un seul fichier Python (`karediag.py`), interface 100 % française à thème sombre.
+**KareDiag V-8.8.10** — Logiciel de maintenance, de diagnostic et de sauvetage de disques pour Linux, en un seul fichier Python (`karediag.py`), interface 100 % française à thème sombre.
 
 *Conception : oliveval17-max avec Mistral Vibe Code et Claude (Anthropic) — optimisé pour Debian et dérivés 🇫🇷*
 
@@ -48,7 +48,7 @@ Remarques, bugs et idées sont les bienvenus : [ouvrir un ticket](https://github
 | 2 | Sélection cible | 🔒 | Choix du disque ou de la partition à traiter, rafraîchissement automatique |
 | 3 | Récupération de données | à la demande | Fichiers effacés (PhotoRec) et partitions perdues (TestDisk), destination toujours sur un autre disque |
 | 4 | Clonage disques/partitions | à la demande | Disque→disque, disque→image, image→disque, partition→partition (ddrescue), avec **empreinte SHA-256** calculée/vérifiée automatiquement après clonage |
-| 5 | Tests et formatage | 🔒 | Lecture et tests SMART (rapide, étendu, rapports rédigés) + dépannage avancé : réparation (fsck), test de surface, SSD/NVMe, formatage |
+| 5 | Tests et formatage | 🔒 | Lecture et tests SMART (rapide, étendu), « Comprendre ce rapport » (verdict en clair, lexique, copie pour une IA) + dépannage avancé : réparation (fsck), test de surface, SSD/NVMe, formatage |
 | 6 | Parcage des têtes HDD | 🔒 | Lecture de l'état du disque (têtes en vol ou parquées, via `hdparm -C`) et réglage du délai de parcage (jamais / 300 s / 500 s) pour les disques mécaniques |
 | 7 | Partitionnement et formatage | 🔒 | Partitionnement et formatage cible (système de fichiers choisi dans la fenêtre déroulante) |
 | 8 | Tests des périphériques | non | Bus USB, réseau, périphériques d'entrée |
@@ -92,7 +92,7 @@ Construisez puis installez le paquet (voir [deb/README.md](deb/README.md)) :
 
 ```bash
 ./deb/construire_deb.sh
-sudo apt install ./karediag_8.8.9_all.deb
+sudo apt install ./karediag_8.8.10_all.deb
 ```
 
 Le paquet installe tout au niveau système (`/usr/bin/karediag`, icône et lanceur partagés).
@@ -169,6 +169,8 @@ Rechargez KareDiag : la Zone 15 remonte températures, ventilateurs et tensions.
 
 **Je ne retrouve pas mon disque de destination.** En Zones 3 et 17, « Choisir le disque... » affiche les disques utilisables avec leur modèle, leur numéro de série et la place libre ; le disque à sauver n'est jamais proposé. En cas de doute, « Je ne reconnais pas mon disque » le retrouve en vous le faisant débrancher puis rebrancher. Au formatage (Zone 7), donnez un nom facile à reconnaître à chaque disque.
 
+**Que veut dire le verdict de « Comprendre ce rapport » ?** 🔴 : le disque se dégrade (secteurs réalloués, en attente ou illisibles…), sauvez vos données d'abord. 🟠 : un point à surveiller (câble, chaleur, âge). ⚪ : aucun signe d'alerte, ce qui ne garantit **pas** que le disque est sain. « Copier pour une IA » copie le rapport complet, numéro de série masqué, avec une consigne ; une IA peut se tromper, gardez la prudence.
+
 **Puis-je fermer KareDiag pendant un test SMART ?** Oui : le test se déroule dans le disque et continue tout seul. Pour l'arrêter, choisissez le disque en Zone 2 puis « Arrêter le test » en Zone 5. Plusieurs disques peuvent être testés en même temps, chacun a sa ligne en Zone 14.
 
 **Mon GPU NVIDIA n'apparaît pas.** Vérifiez `nvidia-smi` en terminal. Sans pilote NVIDIA installé, la section GPU est absente de la Zone 15 (comportement normal).
@@ -187,6 +189,7 @@ Rechargez KareDiag : la Zone 15 remonte températures, ventilateurs et tensions.
 - [x] **Montage en lecture seule** d'un disque/partition fatigué — réalisé dans la **Zone 17** (sauvetage de documents)
 - [x] Distribuer le `.deb` via les pages GitHub Releases — https://github.com/oliveval17-max/KareDiag/releases
 - [x] Fiabilisation complète (revue de code, protections, reprise de clonage, tests sur disques réels, contrôle de qualité en CI)
+- [x] Rapport SMART en clair : verdict honnête, lexique, copie pour une IA (8.8.10)
 - [x] Opérations longues (formatage, suppression de partitions, SMART, audit, sauvetage) en **arrière-plan**, en priorité basse pour que le PC reste utilisable
 - [ ] **Découpage** de `karediag.py` en modules, puis passage à **PyQt6** — maintenance à long terme
 - [ ] Montage **en lecture seule d'une image disque** (explorer/extraire une image .img sans re-cloner) — en suspens
@@ -201,4 +204,4 @@ KareDiag est un logiciel libre distribué sous licence **GNU GPL v3 ou ultérieu
 
 ## ✒️ Crédits
 
-KareDiag — **oliveval17-max avec Mistral Vibe Code et Claude (Anthropic)** : KareDiag V-8.8.9 optimisé pour Debian et dérivés 🇫🇷
+KareDiag — **oliveval17-max avec Mistral Vibe Code et Claude (Anthropic)** : KareDiag V-8.8.10 optimisé pour Debian et dérivés 🇫🇷

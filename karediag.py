@@ -53,7 +53,7 @@ from PyQt5.QtGui import (QColor, QBrush, QIcon, QPixmap, QPainter, QPen,
                          QFont, QPainterPath, QTextCursor)
 
 NOM_APPLICATION = "KareDiag"
-VERSION_APPLICATION = "8.8.9"
+VERSION_APPLICATION = "8.8.10"
 
 
 # ============================================================
@@ -535,6 +535,87 @@ class RapportWindow(QDialog):
                 f.write(self.contenu)
             rendre_proprietaire(chemin)
             QMessageBox.information(self, "Succès", f"Rapport enregistré sur le bureau :\n{chemin}")
+        except Exception as e:
+            QMessageBox.critical(self, "Erreur", f"Impossible d'enregistrer :\n{e}")
+
+
+class KComprendreSmartWindow(QDialog):
+    """Zone 5 : verdict en clair, lexique et copie pour une IA."""
+
+    def __init__(self, parent, disque, donnees, rapport):
+        super().__init__(parent)
+        self.setWindowTitle(f"KareDiag - Comprendre le rapport SMART - {disque}")
+        self.resize(760, 680)
+        self.setStyleSheet(STYLE_DIALOGUE + """
+            QTextBrowser { background-color: #121417; border: 1px solid #3e4451;
+                           border-radius: 4px; }
+        """)
+        self.donnees = donnees
+        self.rapport = rapport
+        analyse = analyser_sante_smart(donnees)
+        self.analyse = analyse
+        couleur, titre, conseil = VERDICTS_SMART[analyse["verdict"]]
+        layout = QVBoxLayout(self)
+        modele = donnees.get("model_name") or donnees.get("model_family") or disque
+        entete = QLabel(f"{disque} — {modele}")
+        entete.setStyleSheet("color: #7f848e;")
+        layout.addWidget(entete)
+        self.lbl_verdict = QLabel(titre)
+        self.lbl_verdict.setStyleSheet(
+            f"color: {couleur}; font-size: 20px; font-weight: bold;")
+        layout.addWidget(self.lbl_verdict)
+        lbl_conseil = QLabel(conseil)
+        lbl_conseil.setWordWrap(True)
+        lbl_conseil.setStyleSheet(f"color: {couleur}; font-size: 13px;")
+        layout.addWidget(lbl_conseil)
+        self.lexique = QTextBrowser()
+        self.lexique.setHtml(html_comprendre_smart(analyse))
+        layout.addWidget(self.lexique)
+        note = QLabel("KareDiag lit ce que le disque déclare de lui-même. Un disque peut "
+                      "aussi lâcher sans aucun signe avant-coureur.")
+        note.setWordWrap(True)
+        note.setStyleSheet("color: #7f848e; font-size: 11px;")
+        layout.addWidget(note)
+        rangee = QHBoxLayout()
+        self.btn_ia = QPushButton("Copier pour une IA")
+        self.btn_ia.setToolTip("Copie le rapport complet, numéro de série masqué, avec une "
+                               "consigne prête à coller dans l'IA de votre choix.")
+        self.btn_ia.clicked.connect(self.copier_pour_ia)
+        self.btn_enregistrer = QPushButton("Enregistrer pour une IA (.txt)")
+        self.btn_enregistrer.clicked.connect(self.enregistrer_pour_ia)
+        self.btn_complet = QPushButton("Rapport complet")
+        self.btn_complet.clicked.connect(
+            lambda: RapportWindow(f"Rapport Général SMART - {disque}", rapport).exec_())
+        fermer = QPushButton("Fermer")
+        fermer.clicked.connect(self.close)
+        for bouton in (self.btn_ia, self.btn_enregistrer, self.btn_complet, fermer):
+            rangee.addWidget(bouton)
+        layout.addLayout(rangee)
+
+    def texte_ia(self):
+        return texte_pour_ia(self.rapport, self.donnees)
+
+    def copier_pour_ia(self):
+        QApplication.clipboard().setText(self.texte_ia())
+        QMessageBox.information(
+            self, "Copié",
+            "Le rapport est copié, numéro de série masqué.\n\n"
+            "Collez-le (Ctrl+V) dans l'IA de votre choix AVANT de fermer KareDiag.\n"
+            "Si rien ne se colle, utilisez « Enregistrer pour une IA (.txt) ».\n\n"
+            "⚠ Une IA peut se tromper. En cas de doute, protégez d'abord vos données.")
+
+    def enregistrer_pour_ia(self):
+        try:
+            chemin = os.path.join(
+                bureau_utilisateur(),
+                f"smart_pour_ia_{datetime.now().strftime('%Y%m%d_%H%M%S')}.txt")
+            with open(chemin, "w", encoding="utf-8") as f:
+                f.write(self.texte_ia())
+            rendre_proprietaire(chemin)
+            QMessageBox.information(
+                self, "Enregistré",
+                f"Fichier enregistré (numéro de série masqué) :\n{chemin}\n\n"
+                "Ouvrez-le, copiez tout son contenu et collez-le dans l'IA de votre choix.")
         except Exception as e:
             QMessageBox.critical(self, "Erreur", f"Impossible d'enregistrer :\n{e}")
 
@@ -1224,7 +1305,7 @@ MOTIF_BENIN_NOYAU = re.compile(
 
 
 def est_session_live():
-    """Détecte une session Live ISO (Kaisen sur clé USB, Mint Live, ...)
+    """Détecte une session Live ISO (MX Linux, Zorin OS ou Mint sur clé USB...)
     via les répertoires de montage d'initramfs ou la ligne de commande noyau."""
     for marqueur in ("/run/live", "/run/casper", "/run/initramfs/live", "/run/miso"):
         if os.path.isdir(marqueur):
@@ -4073,6 +4154,9 @@ def html_guide_recuperation():
 <p style='color:#e5c07b; font-size:13px; font-weight:bold;'>Cloner vers un disque plus petit ?</p>
 <p>La Zone 4 copie <b>secteur par secteur</b> : la destination doit être <b>au moins aussi grande que la source</b>, même si celle-ci est presque vide. Pour ne copier que les données utilisées vers un disque plus petit (par exemple 400 Go de données d'un disque de 1 To vers un disque de 750 Go), utilisez <b>Clonezilla</b>, conçu pour ce « clonage intelligent ». Sur un disque défaillant, faites d'abord l'image complète avec la Zone 4, puis travaillez sur la copie.</p>
 
+<p style='color:#e5c07b; font-size:13px; font-weight:bold;'>Un outil plus visuel pour les disques Windows</p>
+<p><b>Reclaim</b> (github.com/sudo-py-dev/reclaim) récupère les fichiers effacés avec un <b>aperçu des images</b> et une recherche par nom, plus parlants que PhotoRec. Il lit les disques et clés au format Windows (NTFS, FAT, exFAT), mais <b>pas encore l'ext4</b> de Linux ni les vidéos MP4/MOV, et il se présente lui-même comme une préversion. À essayer en complément de PhotoRec, pas à sa place. Il ne fait pas partie de KareDiag.</p>
+
 <p style='color:#e5c07b; font-size:13px; font-weight:bold;'>Quand appeler un professionnel ?</p>
 <ul>
 <li>Le disque <b>cliquette</b>, gratte ou fait un bruit métallique → ÉTEIGNEZ, ne retentez pas.</li>
@@ -5561,9 +5645,15 @@ def lister_destinations(disques_exclus):
                 capture_output=True, text=True, timeout=30)
             if res.returncode == 0:
                 break
+        support = disques_support_live()
         destinations = destinations_depuis_lsblk(
-            json.loads(res.stdout), set(disques_exclus) | (disques_support_live() or set()),
+            json.loads(res.stdout), set(disques_exclus) | (support or set()),
             dev_perso, dossier_perso)
+        if support is None:
+            # Session Live dont la clé n'a pas pu être identifiée : chaque
+            # disque externe pourrait être cette clé.
+            for d in destinations:
+                d["doute_live"] = not d["systeme"]
     except (OSError, ValueError, TypeError, subprocess.SubprocessError):
         return []
     for d in destinations:
@@ -5997,6 +6087,13 @@ class FenetreDestination(QDialog):
         parti = fenetre.reperage.parti
         avant = identite_affichee(parti, blocs_avant) if parti else None
         apres = identite_affichee(trouve, blocs)
+        if parti and avant is None:
+            # Rien à quoi comparer : on ne désigne pas un disque à l'aveugle.
+            self.charger()
+            self.lbl_info.setText(
+                f"Disque rebranché : {apres or trouve}.\nKareDiag n'a pas pu lire l'identité "
+                "du disque débranché : si c'est bien le vôtre, sélectionnez-le dans la liste.")
+            return
         if avant and avant != apres:
             self.charger()
             self.lbl_info.setText(
@@ -6034,6 +6131,13 @@ class FenetreDestination(QDialog):
             self.abandonner_source_debranchee()
             return
         d = elements[0].data(Qt.UserRole)
+        if d.get("doute_live") and QMessageBox.question(
+                self, "Clé de démarrage non identifiée",
+                "KareDiag n'a pas pu identifier la clé sur laquelle cette session a "
+                f"démarré.\n\nÊtes-vous sûr que ce disque N'EST PAS votre clé de "
+                f"démarrage ?\n\n{nom_destination(d)}",
+                QMessageBox.Yes | QMessageBox.No, QMessageBox.No) != QMessageBox.Yes:
+            return
         point = d["point"]
         if not point:
             try:
@@ -7196,6 +7300,236 @@ def analyser_etat_autotest(sortie_json):
     return resultat
 
 
+# Lexique des attributs SMART des disques SATA : (nom en clair, explication,
+# gravité si la valeur brute dépasse 0). « rouge » : le disque se dégrade ;
+# « orange » : à surveiller ; None : simple information.
+LEXIQUE_SMART = {
+    1: ("Erreurs de lecture brutes", "Taux d'erreurs de lecture. Chez certains fabricants "
+        "(Seagate), ce nombre est toujours énorme et ne veut rien dire seul.", None),
+    3: ("Temps de démarrage du moteur", "Temps mis par le disque pour atteindre sa vitesse.", None),
+    4: ("Démarrages et arrêts", "Nombre de fois où le moteur a démarré.", None),
+    5: ("Secteurs réalloués", "Zones abîmées que le disque a remplacées par des zones de "
+        "réserve. Au-dessus de 0, la surface se dégrade.", "rouge"),
+    7: ("Erreurs de positionnement", "Valeur brute propre au fabricant, souvent énorme sans "
+        "gravité. Seule la valeur normalisée compte.", None),
+    9: ("Heures de fonctionnement", "Durée totale pendant laquelle le disque a été allumé.", None),
+    10: ("Démarrages du moteur ratés", "Le moteur a dû s'y reprendre pour démarrer : "
+         "alimentation ou mécanique fragile.", "orange"),
+    12: ("Mises sous tension", "Nombre d'allumages du disque.", None),
+    177: ("Usure de la mémoire (SSD)", "La valeur normalisée part de 100 et descend vers 0 "
+          "avec l'usure.", None),
+    181: ("Échecs d'écriture (SSD)", "Écritures que la mémoire a refusées.", "orange"),
+    182: ("Échecs d'effacement (SSD)", "Effacements de mémoire qui ont échoué.", "orange"),
+    183: ("Blocs défectueux en marche", "Zones devenues défectueuses pendant l'utilisation.",
+          "orange"),
+    184: ("Erreurs internes de transfert", "Données corrompues à l'intérieur même du disque.",
+          "rouge"),
+    187: ("Lectures non corrigées", "Le disque n'a pas pu corriger certaines lectures : des "
+          "données ont pu être perdues.", "rouge"),
+    188: ("Commandes sans réponse", "Le disque n'a pas répondu à temps. Souvent dû au câble, "
+          "à l'alimentation ou à l'adaptateur USB.", None),
+    190: ("Température de l'air", "Température mesurée dans le disque.", None),
+    194: ("Température", "Température du disque.", None),
+    196: ("Remplacements de secteurs", "Nombre d'opérations de remplacement de zones abîmées.",
+          "rouge"),
+    197: ("Secteurs en attente", "Zones que le disque n'arrive plus à lire. C'est le signe le "
+          "plus urgent : chaque lecture peut empirer.", "rouge"),
+    198: ("Secteurs illisibles", "Zones définitivement illisibles trouvées par l'autotest du "
+          "disque.", "rouge"),
+    199: ("Erreurs de câble", "Erreurs de transmission entre le disque et l'ordinateur : "
+          "souvent le câble ou l'adaptateur USB, pas le disque lui-même.", "orange"),
+    231: ("Durée de vie restante (SSD)", "Pourcentage de vie restant estimé par le disque.",
+          None),
+    232: ("Réserve disponible (SSD)", "Mémoire de secours encore disponible.", None),
+    233: ("Indicateur d'usure (SSD)", "La valeur normalisée descend de 100 vers 0 avec l'usure.",
+          None),
+    241: ("Données écrites", "Quantité totale de données écrites sur le disque.", None),
+    242: ("Données lues", "Quantité totale de données lues.", None),
+}
+ATTRIBUTS_USURE_SSD = (177, 202, 231, 233)  # valeur normalisée : 100 = neuf
+HEURES_DISQUE_AGE = 40000                   # environ 4 ans et demi allumé en continu
+
+VERDICTS_SMART = {
+    "rouge": ("#e06c75", "🔴 Arrêtez d'utiliser ce disque",
+              "Sauvez d'abord vos données (Zone 4 pour cloner, Zone 17 pour copier vos "
+              "documents), puis remplacez-le. Chaque utilisation peut aggraver son état."),
+    "orange": ("#e5c07b", "🟠 À surveiller",
+               "Rien d'alarmant pour vos données à cet instant, mais un point mérite votre "
+               "attention. Faites une sauvegarde si ce n'est pas déjà fait."),
+    "blanc": ("#d7dae0", "⚪ Aucun signe d'alerte détecté",
+              "Cela ne garantit PAS que le disque est sain : un disque peut tomber en panne "
+              "sans prévenir. Gardez toujours une sauvegarde de vos fichiers importants."),
+    "inconnu": ("#abb2bf", "Impossible de juger",
+                "KareDiag n'a pas pu lire les informations de santé de ce disque "
+                "(adaptateur USB, carte mémoire ou disque trop ancien). Cela ne dit rien de "
+                "son état."),
+}
+
+
+def nombre_brut(attribut):
+    """Premier nombre de la valeur brute (« 36 (Min/Max 20/45) » donne 36)."""
+    trouve = re.match(r"\s*(\d+)", str((attribut.get("raw") or {}).get("string", "")))
+    if trouve:
+        return int(trouve.group(1))
+    valeur = (attribut.get("raw") or {}).get("value")
+    return valeur if isinstance(valeur, int) else None
+
+
+def analyser_sante_smart(donnees):
+    """Juge la santé d'un disque d'après « smartctl -j -a » (dictionnaire).
+
+    Renvoie {"verdict": rouge / orange / blanc / inconnu, "raisons": [...],
+    "lignes": [(nom, valeur, explication, niveau), ...], "ssd": bool}.
+    Ne conclut JAMAIS que le disque est en bon état : au mieux, aucun
+    signe d'alerte n'a été trouvé.
+    """
+    raisons = {"rouge": [], "orange": []}
+    lignes = []
+    nvme = donnees.get("nvme_smart_health_information_log")
+    attributs = (donnees.get("ata_smart_attributes") or {}).get("table") or []
+    ssd = bool(nvme) or donnees.get("rotation_rate") == 0
+    statut = donnees.get("smart_status") or {}
+    if not nvme and not attributs and "passed" not in statut:
+        return {"verdict": "inconnu", "raisons": [], "lignes": [], "ssd": ssd}
+
+    if statut.get("passed") is False:
+        raisons["rouge"].append("Le disque lui-même annonce une défaillance (verdict SMART "
+                                "« FAILED »).")
+    if analyser_etat_autotest(json.dumps(donnees))["etat"] == "echec":
+        raisons["rouge"].append("Le dernier autotest du disque a échoué.")
+
+    for a in attributs:
+        numero = a.get("id")
+        nom, explication, gravite = LEXIQUE_SMART.get(numero, (
+            f"Attribut du fabricant ({a.get('name', '?')})",
+            "Pas d'interprétation générale : sa signification dépend du fabricant.", None))
+        brut = nombre_brut(a)
+        niveau = None
+        if gravite and brut:
+            niveau = gravite
+            raisons[gravite].append(f"{nom} : {brut}. {explication}")
+        echec = a.get("when_failed") or ""
+        # « now » / « past » en JSON (libellés du rapport texte acceptés aussi).
+        if echec in ("now", "FAILING_NOW"):
+            niveau = "rouge"
+            raisons["rouge"].append(f"{nom} : sous le seuil de panne fixé par le fabricant.")
+        elif echec in ("past", "In_the_past") and niveau is None:
+            niveau = "orange"
+            raisons["orange"].append(f"{nom} : est passé sous le seuil de panne par le passé.")
+        if numero in ATTRIBUTS_USURE_SSD and isinstance(a.get("value"), int) \
+                and a["value"] <= 10 and niveau is None:
+            niveau = "orange"
+            raisons["orange"].append(f"{nom} : la mémoire est presque usée "
+                                     f"(valeur {a['value']} sur 100).")
+        valeur = (a.get("raw") or {}).get("string", "?")
+        lignes.append((f"{nom} (n°{numero})", valeur, explication, niveau))
+
+    if nvme:
+        alerte = nvme.get("critical_warning") or 0
+        if alerte:
+            raisons["rouge"].append(f"Le disque signale une alerte critique (code {alerte}).")
+        erreurs = nvme.get("media_errors") or 0
+        reserve = nvme.get("available_spare")
+        seuil = nvme.get("available_spare_threshold")
+        usure = nvme.get("percentage_used")
+        lignes += [
+            ("Alerte critique", str(alerte), "0 = aucune alerte. Tout autre nombre est grave.",
+             "rouge" if alerte else None),
+            ("Erreurs de données", str(erreurs), "Données que le disque n'a pas pu lire ou "
+             "écrire correctement.", "rouge" if erreurs else None),
+            ("Réserve disponible", f"{reserve} %", f"Mémoire de secours restante (seuil "
+             f"critique : {seuil} %).", "rouge" if reserve is not None and seuil is not None
+             and reserve < seuil else None),
+            ("Usure", f"{usure} %", "Part de la durée de vie prévue déjà consommée. Peut "
+             "dépasser 100 %.", "rouge" if (usure or 0) >= 100 else
+             "orange" if (usure or 0) >= 90 else None),
+            ("Coupures brutales", str(nvme.get("unsafe_shutdowns", "?")), "Arrêts sans "
+             "extinction propre (coupure de courant, bouton maintenu).", None),
+        ]
+        if erreurs:
+            raisons["rouge"].append(f"Erreurs de données : {erreurs}.")
+        if reserve is not None and seuil is not None and reserve < seuil:
+            raisons["rouge"].append("La mémoire de secours est épuisée.")
+        if (usure or 0) >= 100:
+            raisons["rouge"].append(f"Usure : {usure} %, la durée de vie prévue est dépassée.")
+        elif (usure or 0) >= 90:
+            raisons["orange"].append(f"Usure : {usure} %, le disque approche de sa fin de vie.")
+
+    temperature = (donnees.get("temperature") or {}).get("current")
+    if isinstance(temperature, int) and temperature > (70 if ssd else 55):
+        raisons["orange"].append(f"Température élevée : {temperature} °C. Vérifiez la "
+                                 "ventilation.")
+    heures = (donnees.get("power_on_time") or {}).get("hours")
+    if isinstance(heures, int) and heures > HEURES_DISQUE_AGE:
+        raisons["orange"].append(f"Disque très âgé : {heures} heures de fonctionnement "
+                                 f"(environ {heures // 8760} ans allumé en continu).")
+
+    # Les problèmes les plus graves d'abord dans le lexique.
+    rang = {"rouge": 0, "orange": 1, None: 2}
+    lignes.sort(key=lambda ligne: rang[ligne[3]])
+    verdict = "rouge" if raisons["rouge"] else "orange" if raisons["orange"] else "blanc"
+    return {"verdict": verdict, "raisons": raisons["rouge"] + raisons["orange"],
+            "lignes": lignes, "ssd": ssd}
+
+
+def html_comprendre_smart(analyse):
+    """Lexique des attributs du disque, en clair (HTML pour QTextBrowser)."""
+    couleurs = {"rouge": "#e06c75", "orange": "#e5c07b", None: "#abb2bf"}
+    morceaux = []
+    if analyse["raisons"]:
+        morceaux.append("<p style='color:#00bcd4; font-weight:bold;'>Pourquoi ce verdict</p><ul>")
+        morceaux += [f"<li style='color:#d7dae0;'>{escape(raison)}</li>"
+                     for raison in analyse["raisons"]]
+        morceaux.append("</ul>")
+    if analyse["lignes"]:
+        morceaux.append("<p style='color:#00bcd4; font-weight:bold;'>Lexique : ce que "
+                        "mesure ce disque</p><table cellpadding='4' width='100%'>")
+        for nom, valeur, explication, niveau in analyse["lignes"]:
+            couleur = couleurs[niveau]
+            morceaux.append(
+                f"<tr><td style='color:{couleur}; font-weight:bold;'>{escape(nom)}</td>"
+                f"<td style='color:{couleur};'>{escape(str(valeur))}</td></tr>"
+                f"<tr><td colspan='2' style='color:#7f848e; padding-bottom:8px;'>"
+                f"{escape(explication)}</td></tr>")
+        morceaux.append("</table>")
+    return "<div style='font-size:12px; color:#abb2bf;'>" + "".join(morceaux) + "</div>"
+
+
+CONSIGNE_IA = (
+    "Voici le rapport SMART complet d'un disque (numéro de série masqué). Je suis débutant "
+    "et je veux surtout protéger mes données.\n"
+    "Explique-moi simplement l'état de ce disque : quels attributs sont inquiétants et "
+    "pourquoi, et ce que je dois faire maintenant.\n"
+    "Ne me rassure pas sans raison : s'il y a des secteurs réalloués, en attente ou "
+    "illisibles, dis-le clairement. Si tu n'es pas sûr, dis-le aussi.\n"
+)
+
+
+def masquer_identifiants(texte, donnees=None):
+    """Retire d'un rapport smartctl ce qui identifie le disque."""
+    texte = re.sub(r"^((?:Serial Number|LU WWN Device Id|(?:Namespace \d+ )?IEEE EUI-64"
+                   r"|Logical Unit id|Device Identifier)\s*:).*$",
+                   r"\1 [masqué]", texte, flags=re.MULTILINE)
+    serie = str((donnees or {}).get("serial_number") or "").strip()
+    if len(serie) >= 4:
+        texte = texte.replace(serie, "[masqué]")
+    return texte
+
+
+def texte_pour_ia(rapport, donnees=None):
+    return CONSIGNE_IA + "\n" + masquer_identifiants(rapport, donnees)
+
+
+def lire_sante_smart(disque):
+    """(données JSON, rapport texte) de smartctl ; JSON vide si illisible."""
+    rapport = smartctl(["-a"], disque)
+    try:
+        donnees = json.loads(smartctl(["-j", "-a"], disque).stdout or "{}")
+    except ValueError:
+        donnees = {}
+    return donnees, rapport
+
+
 def duree_lisible(secondes):
     """3 h 05 min, 12 min 30 s, 45 s."""
     minutes, sec = divmod(max(0, int(secondes)), 60)
@@ -8080,8 +8414,10 @@ class KDiskApp(QMainWindow):
         self.btn_rep_hdd.clicked.connect(lambda: self.afficher_rapport("hdd"))
         self.btn_rep_ssd = QPushButton("Rapport crucial SSD")
         self.btn_rep_ssd.clicked.connect(lambda: self.afficher_rapport("ssd"))
-        self.btn_rep_redige = QPushButton("Rapport rédigé")
-        self.btn_rep_redige.clicked.connect(lambda: self.afficher_rapport("redige"))
+        self.btn_rep_redige = QPushButton("Comprendre ce rapport")
+        self.btn_rep_redige.setToolTip(
+            "Verdict en clair, explication de chaque mesure et copie pour une IA.")
+        self.btn_rep_redige.clicked.connect(self.comprendre_rapport_smart)
 
         layout_z5_n2.addWidget(self.btn_rep_gen)
         layout_z5_n2.addWidget(self.btn_rep_hdd)
@@ -8950,36 +9286,28 @@ class KDiskApp(QMainWindow):
                         lignes_filtrees.append(ligne)
                 contenu = "\n".join(lignes_filtrees) if len(lignes_filtrees) > 2 else "Attributs SSD spécifiques non trouvés dans le rapport brut."
 
-            elif type_rapport == "redige":
-                titre = f"Rapport Rédigé d'Analyse - {disque}"
-                res_health = en_arriere_plan(smartctl, ["-H"], disque)
-
-                etat_sante = "Inconnu"
-                if "PASSED" in res_health.stdout:
-                    etat_sante = "BON (Le disque a réussi l'autotest SMART global)"
-                elif "FAILED" in res_health.stdout:
-                    etat_sante = "CRITIQUE (Défaillance SMART détectée ! Risque de panne imminent)"
-
-                contenu = f"""RAPPORT D'EXPERTISE KAREDIAG - ANALYSE DE SANTÉ
-==================================================
-Disque analysé : {disque}
-Date / Contexte : Analyse système - KareDiag
-
-1. ÉTAT DE SANTÉ GÉNÉRAL :
-- Bilan SMART global : {etat_sante}
-
-2. AVIS TECHNIQUE :
-- Le système d'auto-surveillance (SMART) ne signale pas d'anomalie immédiate si l'état est au vert.
-- En cas de secteurs réalloués détectés (ID 05), surveillez l'évolution de leur compteur de près.
-
-3. UTILISATION RECOMMANDÉE :
-- Si l'état est BON : Le disque est apte pour l'exploitation standard, le stockage ou le clonage forensic.
-- Si l'état est CRITIQUE : Évitez toute écriture intensive. Procédez immédiatement à une sauvegarde ou une image disque avant la panne totale.
-==================================================
-"""
             self.ouvrir_fenetre_rapport(titre, contenu)
         except Exception as e:
             QMessageBox.critical(self, "Erreur", f"Erreur lors de la génération du rapport :\n{e}")
+
+    def comprendre_rapport_smart(self):
+        disque = self.extraire_chemin_disque()
+        if not disque:
+            QMessageBox.warning(self, "Erreur", "Veuillez sélectionner un disque cible.")
+            return
+        if not self.verifier_smartctl():
+            return
+        try:
+            donnees, rapport = en_arriere_plan(lire_sante_smart, disque)
+        except Exception as e:
+            QMessageBox.critical(self, "Erreur", f"Lecture SMART impossible :\n{e}")
+            return
+        if erreur_smart(rapport):
+            QMessageBox.critical(self, "Erreur SMART", erreur_smart(rapport))
+            return
+        self.fenetre_comprendre = KComprendreSmartWindow(
+            self, disque, donnees, rapport.stdout)
+        self.fenetre_comprendre.exec_()
 
     # ==========================================
     # ZONE 6 : PARCAGE DES TÊTES
@@ -9168,6 +9496,38 @@ def drapeau_francais(largeur=27, hauteur=18):
     peintre.end()
     return pixmap
 
+CHEMIN_PAQUET = "/usr/share/karediag/karediag.py"
+LANCEUR_PAQUET = "/usr/share/applications/karediag.desktop"
+
+
+def lanceur_cree_par_karediag(chemin):
+    """Vrai si ce .desktop a été écrit par KareDiag lui-même (pas par le
+    paquet ni par l'utilisateur) : lui seul peut être retiré sans risque."""
+    try:
+        if os.path.islink(chemin):
+            return False
+        with open(chemin, encoding="utf-8") as f:
+            contenu = f.read(4096)
+    except (OSError, UnicodeDecodeError):
+        return False
+    return ("\nName=KareDiag\n" in contenu
+            and re.search(r'^Exec=python3 ".*karediag\.py"$', contenu, re.MULTILINE) is not None)
+
+
+def version_tuple(version):
+    return tuple(int(x) for x in re.findall(r"\d+", version or ""))
+
+
+def version_du_paquet(chemin=CHEMIN_PAQUET):
+    """Version de KareDiag installée par le paquet, ou None."""
+    try:
+        with open(chemin, encoding="utf-8") as f:
+            trouve = re.search(r'^VERSION_APPLICATION = "([^"]+)"', f.read(), re.MULTILINE)
+        return trouve.group(1) if trouve else None
+    except OSError:
+        return None
+
+
 def installer_lanceur_et_icone():
     """Installe l'icône KareDiag dans le thème hicolor et crée un lanceur
     « .desktop » utilisateur (~/.local/share/applications) afin que
@@ -9196,6 +9556,14 @@ def installer_lanceur_et_icone():
         if pixmap.isNull():
             return
         chemin_script = os.path.abspath(sys.argv[0])
+        if os.path.exists(LANCEUR_PAQUET):
+            # Paquet installé : son lanceur suffit. Un lanceur personnel le
+            # masquerait dans le menu et pourrait relancer une ancienne copie.
+            with en_tant_qu_utilisateur_original():
+                ancien = os.path.join(base, ".local/share/applications/karediag.desktop")
+                if lanceur_cree_par_karediag(ancien):
+                    os.remove(ancien)
+            return
         # Tout ce qui touche au dossier personnel se fait avec l'identité de
         # l'utilisateur : pas de lien symbolique piégé suivi en root, et les
         # fichiers et dossiers créés lui appartiennent d'emblée.
@@ -9243,6 +9611,15 @@ if __name__ == "__main__":
         app.installTranslator(boutons_francais)
         window = KDiskApp()
         window.show()
+        installee = version_du_paquet()
+        if (installee and os.path.realpath(sys.argv[0]) != CHEMIN_PAQUET
+                and version_tuple(installee) != version_tuple(VERSION_APPLICATION)):
+            QMessageBox.warning(
+                window, "Autre version installée",
+                f"Vous lancez une copie de KareDiag {VERSION_APPLICATION} située dans :\n"
+                f"{os.path.realpath(sys.argv[0])}\n\n"
+                f"Le paquet installé est en version {installee}. Pour l'utiliser, lancez "
+                "KareDiag depuis le menu, ou tapez « karediag » dans un terminal.")
         app.aboutToQuit.connect(FilDeFond.attendre_tous)
         sys.exit(app.exec_())
     except SystemExit:
