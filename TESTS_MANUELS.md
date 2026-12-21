@@ -158,7 +158,12 @@ dossier » qui ouvre votre gestionnaire de fichiers **en tant que vous** (pas
 en administrateur). Recommencez en cliquant sur « Arrêter » en cours de route :
 le bilan indique « avant l'arrêt ».
 
-### G4. Guide (Zone 16)
+### G4. Formats de la Zone 17
+**Attendu** : aucune case cochée à l'ouverture, la phrase « Dans le doute,
+cochez tout » au-dessus, et un bouton « Tout cocher » qui devient « Tout
+décocher » quand toutes les cases le sont.
+
+### G5. Guide (Zone 16)
 **Attendu** : un paragraphe présente Reclaim, ses limites (pas d'ext4,
 préversion) et précise qu'il ne fait pas partie de KareDiag.
 

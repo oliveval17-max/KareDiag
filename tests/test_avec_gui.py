@@ -329,6 +329,23 @@ class TestBilanPhotoRec(unittest.TestCase):
             self.assertFalse(kd.ouvrir_dossier_utilisateur("/x"))
 
 
+class TestFormatsZone17(unittest.TestCase):
+    def test_rien_coche_et_tout_cocher(self):
+        f = kd.KSauvetageWindow()
+        cases = f.chk_familles.values()
+        self.assertFalse(any(c.isChecked() for c in cases))  # le choix reste à l'utilisateur
+        QTest.mouseClick(f.btn_tout_cocher, Qt.LeftButton)
+        self.assertTrue(all(c.isChecked() for c in cases))
+        self.assertEqual(f.btn_tout_cocher.text(), "Tout décocher")
+        f.chk_familles["Audio"].setChecked(False)
+        self.assertEqual(f.btn_tout_cocher.text(), "Tout cocher")
+        QTest.mouseClick(f.btn_tout_cocher, Qt.LeftButton)
+        self.assertTrue(all(c.isChecked() for c in cases))
+        QTest.mouseClick(f.btn_tout_cocher, Qt.LeftButton)
+        self.assertFalse(any(c.isChecked() for c in cases))
+        f.close()
+
+
 class TestLanceur(unittest.TestCase):
     def test_lanceur_ecrit_par_karediag(self):
         with tempfile.TemporaryDirectory() as d:

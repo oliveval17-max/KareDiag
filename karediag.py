@@ -7757,31 +7757,41 @@ class KSauvetageWindow(DialogueAvecNettoyage):
         groupe_fmt = QGroupBox(" Formats à sauver ")
         ly_fmt = QGridLayout(groupe_fmt)
 
+        conseil = QLabel("Dans le doute, cochez tout : vous trierez plus tard, une fois vos "
+                         "fichiers à l'abri.")
+        conseil.setWordWrap(True)
+        conseil.setStyleSheet("color: #98c379; font-weight: bold;")
+        ly_fmt.addWidget(conseil, 0, 0, 1, 2)
+        self.btn_tout_cocher = QPushButton("Tout cocher")
+        self.btn_tout_cocher.clicked.connect(self.basculer_formats)
+        ly_fmt.addWidget(self.btn_tout_cocher, 0, 2)
+
         self.chk_familles = {}
         for i, (nom, exts) in enumerate(FAMILLES_FORMATS):
             chk = QCheckBox(f"{nom}  ({' '.join(exts[:6])}{'…' if len(exts) > 6 else ''})")
             chk.setToolTip(" ".join(exts))
-            chk.setChecked(False)
+            chk.setChecked(False)  # le choix reste à l'utilisateur
+            chk.toggled.connect(self.maj_bouton_formats)
             self.chk_familles[nom] = chk
-            ly_fmt.addWidget(chk, i // 2, i % 2)
+            ly_fmt.addWidget(chk, i // 2 + 1, i % 2)
 
-        ly_fmt.addWidget(QLabel("Personnalisés (séparés par des espaces) :"),
-                         (len(FAMILLES_FORMATS) + 1) // 2, 0)
+        ligne_perso = (len(FAMILLES_FORMATS) + 1) // 2 + 1
+        ly_fmt.addWidget(QLabel("Personnalisés (séparés par des espaces) :"), ligne_perso, 0)
         self.txt_perso = QLineEdit()
         self.txt_perso.setPlaceholderText("ex. .cr2 .psd .ai .gcode")
-        ly_fmt.addWidget(self.txt_perso, (len(FAMILLES_FORMATS) + 1) // 2, 1, 1, 2)
+        ly_fmt.addWidget(self.txt_perso, ligne_perso, 1, 1, 2)
 
         self.chk_arbo = QCheckBox("Conserver l'arborescence (recommandé ; sinon tout à plat avec renommage)")
         self.chk_arbo.setChecked(True)
-        ly_fmt.addWidget(self.chk_arbo, (len(FAMILLES_FORMATS) + 1) // 2 + 1, 0, 1, 3)
+        ly_fmt.addWidget(self.chk_arbo, ligne_perso + 1, 0, 1, 3)
 
         self.chk_systeme = QCheckBox("⚠ Inclure aussi les dossiers système (déconseillé, très long)")
         self.chk_systeme.setChecked(False)
-        ly_fmt.addWidget(self.chk_systeme, (len(FAMILLES_FORMATS) + 1) // 2 + 2, 0, 1, 3)
+        ly_fmt.addWidget(self.chk_systeme, ligne_perso + 2, 0, 1, 3)
 
         self.chk_corbeilles = QCheckBox("Inclure les corbeilles (.Trash-1000, etc. : fichiers supprimés, parfois précieux)")
         self.chk_corbeilles.setChecked(False)
-        ly_fmt.addWidget(self.chk_corbeilles, (len(FAMILLES_FORMATS) + 1) // 2 + 3, 0, 1, 3)
+        ly_fmt.addWidget(self.chk_corbeilles, ligne_perso + 3, 0, 1, 3)
 
         layout.addWidget(groupe_fmt)
 
@@ -7835,6 +7845,16 @@ class KSauvetageWindow(DialogueAvecNettoyage):
         self.charger_cibles()
 
     # ---------- Journal ----------
+
+    def basculer_formats(self):
+        """« Tout cocher », ou « Tout décocher » si tout l'est déjà."""
+        tout = all(c.isChecked() for c in self.chk_familles.values())
+        for case in self.chk_familles.values():
+            case.setChecked(not tout)
+
+    def maj_bouton_formats(self):
+        tout = all(c.isChecked() for c in self.chk_familles.values())
+        self.btn_tout_cocher.setText("Tout décocher" if tout else "Tout cocher")
     def logg(self, message):
         self.log_text.append(message)
 
