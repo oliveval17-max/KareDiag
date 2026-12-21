@@ -123,50 +123,6 @@ support de démarrage (clé Live) », **avant** toute confirmation.
 Zone 4 : choisissez la clé Live comme **destination**. **Attendu** : refus.
 
 
-## G. Version 8.8.10
-
-### G1. « Comprendre ce rapport » (Zone 5)
-1. Disque **sain** : choisissez-le en Zone 2, puis « Comprendre ce rapport ».
-   **Attendu** : « ⚪ Aucun signe d'alerte détecté », jamais « BON », et le
-   lexique de ses attributs en français.
-2. Disque **avec des secteurs réalloués ou en attente** (s'il en traîne un).
-   **Attendu** : « 🔴 Arrêtez d'utiliser ce disque », raison affichée en haut.
-   Notez la valeur de « Secteurs réalloués » et comparez avec « Rapport général ».
-3. Un **SSD** ou un **NVMe** si vous en avez un. **Attendu** : verdict cohérent,
-   lexique lisible (usure, réserve, erreurs de données).
-4. Disque derrière l'adaptateur Realtek RTL9201 : le verdict doit s'afficher.
-5. « Copier pour une IA », puis collez dans un éditeur de texte.
-   **Attendu** : consigne en tête, rapport complet, **aucun numéro de série**
-   (ni « Serial Number », ni « LU WWN »). Si rien ne se colle, essayez
-   « Enregistrer pour une IA (.txt) » : un fichier apparaît sur le bureau.
-
-### G2. Ancien raccourci du menu
-1. Recréez la situation de la 8.6.6 : `mkdir -p ~/KD-ancien && cp /usr/share/karediag/karediag.py ~/KD-ancien/`
-   puis `python3 ~/KD-ancien/karediag.py` une fois, et refermez-le.
-2. Installez le paquet 8.8.10.
-   **Attendu** : le message « ancien raccourci du menu retiré », puis
-   KareDiag ouvert depuis le menu affiche 8.8.10 en Zone 18.
-3. Relancez `python3 ~/KD-ancien/karediag.py`. **Attendu** : si sa version
-   diffère, un avertissement indique la version du paquet installé.
-   Puis `rm -r ~/KD-ancien`.
-
-### G3. Bilan de PhotoRec (Zone 3)
-Lancez PhotoRec sur un disque de test (les 40 vidéos d'essai conviennent),
-vers un autre disque. **Attendu** : à la fin, le nombre de fichiers par
-famille, le dossier, « vos fichiers sont à l'abri », et un bouton « Ouvrir le
-dossier » qui ouvre votre gestionnaire de fichiers **en tant que vous** (pas
-en administrateur). Recommencez en cliquant sur « Arrêter » en cours de route :
-le bilan indique « avant l'arrêt ».
-
-### G4. Formats de la Zone 17
-**Attendu** : aucune case cochée à l'ouverture, la phrase « Dans le doute,
-cochez tout » au-dessus, et un bouton « Tout cocher » qui devient « Tout
-décocher » quand toutes les cases le sont.
-
-### G5. Guide (Zone 16)
-**Attendu** : un paragraphe présente Reclaim, ses limites (pas d'ext4,
-préversion) et précise qu'il ne fait pas partie de KareDiag.
-
 ## Que m'envoyer
 - Pour chaque test : OK / KO / pas testé.
 - En cas de KO : une capture d'écran, et si possible `~/.karediag/erreurs.log`.
@@ -330,3 +286,47 @@ Lecture SMART sur un disque en veille, puis surveillance à 1 s.
    « Choisir le disque... ». **Attendu** : la clé est grisée, « clé de
    démarrage Linux : non utilisable ici » (8.8.8). Elle reste formatable en
    Zone 7.
+
+## G. Version 8.8.10
+
+### G1. « Comprendre ce rapport » (Zone 5)
+1. Disque **sain** : choisissez-le en Zone 2, puis « Comprendre ce rapport ».
+   **Attendu** : « ⚪ Aucun signe d'alerte détecté », jamais « BON », et le
+   lexique de ses attributs en français.
+2. Disque **avec des secteurs réalloués ou en attente** (s'il en traîne un).
+   **Attendu** : « 🔴 Arrêtez d'utiliser ce disque », raison affichée en haut.
+   Notez la valeur de « Secteurs réalloués » et comparez avec « Rapport général ».
+3. Un **SSD** ou un **NVMe** si vous en avez un. **Attendu** : verdict cohérent,
+   lexique lisible (usure, réserve, erreurs de données).
+4. Disque derrière l'adaptateur Realtek RTL9201 : le verdict doit s'afficher.
+5. « Copier pour une IA », puis collez dans un éditeur de texte.
+   **Attendu** : consigne en tête, rapport complet, **aucun numéro de série**
+   (ni « Serial Number », ni « LU WWN »). Si rien ne se colle, essayez
+   « Enregistrer pour une IA (.txt) » : un fichier apparaît sur le bureau.
+
+### G2. Ancien raccourci du menu
+1. Recréez la situation de la 8.6.6 : `mkdir -p ~/KD-ancien && cp /usr/share/karediag/karediag.py ~/KD-ancien/`
+   puis `python3 ~/KD-ancien/karediag.py` une fois, et refermez-le.
+2. Installez le paquet 8.8.10.
+   **Attendu** : le message « ancien raccourci du menu retiré », puis
+   KareDiag ouvert depuis le menu affiche 8.8.10 en Zone 18.
+3. Relancez `python3 ~/KD-ancien/karediag.py`. **Attendu** : si sa version
+   diffère, un avertissement indique la version du paquet installé.
+   Puis `rm -r ~/KD-ancien`.
+
+### G3. Bilan de PhotoRec (Zone 3)
+Lancez PhotoRec sur un disque de test (les 40 vidéos d'essai conviennent),
+vers un autre disque. **Attendu** : à la fin, le nombre de fichiers par
+famille, le dossier, « vos fichiers sont à l'abri », et un bouton « Ouvrir le
+dossier » qui ouvre votre gestionnaire de fichiers **en tant que vous** (pas
+en administrateur). Recommencez en cliquant sur « Arrêter » en cours de route :
+le bilan indique « avant l'arrêt ».
+
+### G4. Formats de la Zone 17
+**Attendu** : aucune case cochée à l'ouverture, la phrase « Dans le doute,
+cochez tout » au-dessus, et un bouton « Tout cocher » qui devient « Tout
+décocher » quand toutes les cases le sont.
+
+### G5. Guide (Zone 16)
+**Attendu** : un paragraphe présente Reclaim, ses limites (pas d'ext4,
+préversion) et précise qu'il ne fait pas partie de KareDiag.
