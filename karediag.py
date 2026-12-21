@@ -391,6 +391,65 @@ def nom_utilisateur_original():
         return None
 
 
+CATEGORIES_RECUPERATION = (
+    ("photos", {"jpg", "jpeg", "png", "gif", "bmp", "tif", "tiff", "heic", "webp", "raw",
+                "cr2", "cr3", "nef", "arw", "dng", "orf", "rw2", "psd"}),
+    ("vidéos", {"mp4", "mov", "avi", "mkv", "mts", "m2ts", "3gp", "wmv", "mpg", "mpeg",
+                "m4v", "webm", "flv"}),
+    ("musiques", {"mp3", "flac", "wav", "m4a", "ogg", "wma", "aac", "opus", "aiff"}),
+    ("documents", {"pdf", "doc", "docx", "odt", "xls", "xlsx", "ods", "ppt", "pptx", "odp",
+                   "txt", "rtf", "csv", "epub"}),
+)
+
+
+def bilan_recuperation(dossiers):
+    """Compte les fichiers récupérés par grande famille : {famille: nombre}."""
+    bilan = {nom: 0 for nom, _ in CATEGORIES_RECUPERATION}
+    bilan["autres"] = 0
+    for dossier in dossiers:
+        for _, _, fichiers in os.walk(dossier):
+            for nom_fichier in fichiers:
+                if nom_fichier == "report.xml":  # journal de PhotoRec, pas un fichier sauvé
+                    continue
+                extension = nom_fichier.rpartition(".")[2].lower()
+                famille = next((nom for nom, extensions in CATEGORIES_RECUPERATION
+                                if extension in extensions), "autres")
+                bilan[famille] += 1
+    return bilan
+
+
+def texte_bilan_recuperation(bilan):
+    """« 2 104 photos • 812 documents • 496 autres » (familles vides omises)."""
+    return " • ".join(f"{nombre:,} {famille if nombre > 1 else famille[:-1]}".replace(",", " ")
+                      for famille, nombre in bilan.items() if nombre)
+
+
+def ouvrir_dossier_utilisateur(chemin):
+    """Ouvre un dossier dans le gestionnaire de fichiers de l'utilisateur,
+    jamais en administrateur. Renvoie faux si ce n'est pas possible."""
+    if not shutil.which("xdg-open"):
+        return False
+    commande = ["xdg-open", chemin]
+    if est_root():
+        cible = uid_proprietaire_original()
+        nom = nom_utilisateur_original()
+        if not cible or not nom or nom == "root" or not shutil.which("runuser"):
+            return False
+        environnement = [f"{v}={os.environ[v]}" for v in
+                         ("DISPLAY", "XAUTHORITY", "WAYLAND_DISPLAY") if os.environ.get(v)]
+        session = f"/run/user/{cible[0]}"
+        environnement += [f"XDG_RUNTIME_DIR={session}",
+                          f"DBUS_SESSION_BUS_ADDRESS=unix:path={session}/bus",
+                          f"HOME={pwd.getpwuid(cible[0]).pw_dir}"]
+        commande = ["runuser", "-u", nom, "--", "env"] + environnement + commande
+    try:
+        subprocess.Popen(commande, start_new_session=True, stdin=subprocess.DEVNULL,
+                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        return True
+    except OSError:
+        return False
+
+
 def disques_dans_media(racines=None):
     """Points de montage des disques branchés (/media/<nom>/..., /run/media)."""
     if racines is None:
@@ -6385,6 +6444,10 @@ class KRecuperationWindow(DialogueAvecNettoyage):
         if not self.verifier_destination(cible):
             return
         prefixe_recup = os.path.join(self.txt_dest.text().strip(), "recup")
+        # PhotoRec crée recup.1, recup.2... : on retient ceux d'avant pour
+        # ne compter, à la fin, que les fichiers de cette récupération.
+        self.dossier_photorec = self.txt_dest.text().strip()
+        self.dossiers_avant = set(glob.glob(prefixe_recup + ".*"))
         args = prefixe_privilege() + priorite_basse() + [
             "photorec", "/d", prefixe_recup, "/cmd", cible, "fileopt,everything,enable,search"
         ]
@@ -6476,18 +6539,50 @@ class KRecuperationWindow(DialogueAvecNettoyage):
         if dest:
             for dossier_recup in sorted(glob.glob(os.path.join(dest, "recup") + "*")):
                 en_arriere_plan(rendre_proprietaire, dossier_recup, log_fn=self.logg)
-        if statut == QProcess.CrashExit:
+        interrompu = statut == QProcess.CrashExit or getattr(self, "arret_demande", False)
+        if interrompu:
             self.logg(f"{nom} : interrompu.")
-            QMessageBox.warning(self, "Interrompu", f"{nom} a été interrompu.")
-            return
-        if code == 0:
+        elif code == 0:
             self.logg(f"{nom} : terminé avec succès.")
-            QMessageBox.information(
-                self, "Terminé",
-                f"{nom} a terminé.\nConsultez le dossier de destination :\n{self.txt_dest.text().strip()}"
-            )
         else:
             self.logg(f"{nom} : terminé avec le code retour {code}.")
+        self.afficher_bilan_photorec(interrompu or code != 0)
+
+    def afficher_bilan_photorec(self, incomplet):
+        """Rassure : combien de fichiers sont à l'abri, de quelles familles, où."""
+        dossier = getattr(self, "dossier_photorec", "") or self.txt_dest.text().strip()
+        nouveaux = sorted(set(glob.glob(os.path.join(dossier, "recup.*")))
+                          - getattr(self, "dossiers_avant", set()))
+        bilan = en_arriere_plan(bilan_recuperation, nouveaux)
+        total = sum(bilan.values())
+        self.logg(f"Bilan : {total} fichier(s) récupéré(s)"
+                  + (f" ({texte_bilan_recuperation(bilan)})" if total else "") + ".")
+        boite = QMessageBox(self)
+        if total:
+            boite.setIcon(QMessageBox.Information)
+            boite.setWindowTitle("Récupération interrompue" if incomplet else "Récupération terminée")
+            boite.setText(
+                f"✅ {total:,} fichier(s) récupéré(s)".replace(",", " ")
+                + (" avant l'arrêt" if incomplet else "") + f", dans :\n{dossier}\n\n"
+                f"{texte_bilan_recuperation(bilan)}\n\n"
+                "Les noms d'origine sont perdus (f123456.jpg...) : c'est normal avec PhotoRec.\n"
+                "Vos fichiers sont à l'abri. Triez-les plus tard, à votre rythme.")
+        else:
+            boite.setIcon(QMessageBox.Warning)
+            boite.setWindowTitle("Aucun fichier récupéré")
+            boite.setText(
+                "PhotoRec n'a récupéré aucun fichier" + (" avant l'arrêt" if incomplet else "")
+                + ".\n\nConsultez le journal ci-dessous. Si le disque est très abîmé, voyez le "
+                "guide (Zone 16) avant de réessayer.")
+        bouton_ouvrir = boite.addButton("Ouvrir le dossier", QMessageBox.ActionRole) \
+            if total else None
+        boite.addButton(QMessageBox.Ok)
+        boite.exec_()
+        if bouton_ouvrir is not None and boite.clickedButton() is bouton_ouvrir:
+            if not ouvrir_dossier_utilisateur(dossier):
+                QMessageBox.information(
+                    self, "Ouvrir le dossier",
+                    f"Ouvrez ce dossier dans votre gestionnaire de fichiers :\n{dossier}")
 
     def erreur_processus(self, erreur):
         if erreur == QProcess.Crashed and getattr(self, "arret_demande", False):

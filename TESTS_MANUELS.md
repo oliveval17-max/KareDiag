@@ -150,7 +150,15 @@ Zone 4 : choisissez la clé Live comme **destination**. **Attendu** : refus.
    diffère, un avertissement indique la version du paquet installé.
    Puis `rm -r ~/KD-ancien`.
 
-### G3. Guide (Zone 16)
+### G3. Bilan de PhotoRec (Zone 3)
+Lancez PhotoRec sur un disque de test (les 40 vidéos d'essai conviennent),
+vers un autre disque. **Attendu** : à la fin, le nombre de fichiers par
+famille, le dossier, « vos fichiers sont à l'abri », et un bouton « Ouvrir le
+dossier » qui ouvre votre gestionnaire de fichiers **en tant que vous** (pas
+en administrateur). Recommencez en cliquant sur « Arrêter » en cours de route :
+le bilan indique « avant l'arrêt ».
+
+### G4. Guide (Zone 16)
 **Attendu** : un paragraphe présente Reclaim, ses limites (pas d'ext4,
 préversion) et précise qu'il ne fait pas partie de KareDiag.
 

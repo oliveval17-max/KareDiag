@@ -264,6 +264,71 @@ class TestComprendreSmart(unittest.TestCase):
         f.close()
 
 
+class TestBilanPhotoRec(unittest.TestCase):
+    """Fin de PhotoRec : rassurer sans faire trier."""
+
+    def test_bilan_par_famille(self):
+        with tempfile.TemporaryDirectory() as d:
+            ancien = os.path.join(d, "recup.1")
+            nouveau = os.path.join(d, "recup.2")
+            for dossier, noms in ((ancien, ["f1.jpg"]),
+                                  (nouveau, ["f2.JPG", "f3.png", "f4.pdf", "f5.mp4",
+                                             "f6.xyz", "f7", "report.xml"])):
+                os.makedirs(dossier)
+                for nom in noms:
+                    open(os.path.join(dossier, nom), "w").close()
+            bilan = kd.bilan_recuperation([nouveau])
+            self.assertEqual((bilan["photos"], bilan["documents"], bilan["vidéos"],
+                              bilan["autres"], bilan["musiques"]), (2, 1, 1, 2, 0))
+            self.assertEqual(kd.texte_bilan_recuperation(bilan),
+                             "2 photos • 1 vidéo • 1 document • 2 autres")
+            self.assertEqual(kd.texte_bilan_recuperation({"photos": 2104}), "2 104 photos")
+
+            # Fenêtre : seuls les dossiers créés par CETTE récupération comptent.
+            f = kd.KRecuperationWindow()
+            f.txt_dest.setText(d)
+            f.dossier_photorec = d
+            f.dossiers_avant = {ancien}
+            vus = []
+
+            def exec_boite(boite):
+                vus.append(boite.text())
+                return 0
+
+            with mock.patch.object(QMessageBox, "exec_", exec_boite), \
+                    mock.patch.object(kd, "rendre_proprietaire"):
+                f.operation_terminee("PhotoRec", 0, QProcess.NormalExit)
+                f.arret_demande = True
+                f.operation_terminee("PhotoRec", 0, QProcess.CrashExit)
+                f.dossiers_avant = {ancien, nouveau}
+                f.arret_demande = False
+                f.operation_terminee("PhotoRec", 0, QProcess.NormalExit)
+            self.assertIn("6 fichier(s) récupéré(s), dans", vus[0])
+            self.assertIn("2 photos", vus[0])
+            self.assertIn("à l'abri", vus[0])
+            self.assertIn("avant l'arrêt", vus[1])
+            self.assertIn("aucun fichier", vus[2])
+            f.close()
+
+    def test_ouvrir_dossier_jamais_en_root(self):
+        lances = []
+        with mock.patch.object(kd.shutil, "which", lambda n: "/bin/" + n), \
+                mock.patch.object(kd, "est_root", lambda: True), \
+                mock.patch.object(kd, "uid_proprietaire_original", lambda: (1000, 1000)), \
+                mock.patch.object(kd, "nom_utilisateur_original", lambda: "olivier"), \
+                mock.patch.object(kd.pwd, "getpwuid",
+                                  lambda u: mock.Mock(pw_dir="/home/olivier")), \
+                mock.patch.object(kd.subprocess, "Popen",
+                                  lambda c, **k: lances.append(c)):
+            self.assertTrue(kd.ouvrir_dossier_utilisateur("/media/x/Recup"))
+            self.assertEqual(lances[0][:4], ["runuser", "-u", "olivier", "--"])
+            self.assertEqual(lances[0][-2:], ["xdg-open", "/media/x/Recup"])
+            self.assertIn("XDG_RUNTIME_DIR=/run/user/1000", lances[0])
+        with mock.patch.object(kd, "est_root", lambda: True), \
+                mock.patch.object(kd, "uid_proprietaire_original", lambda: None):
+            self.assertFalse(kd.ouvrir_dossier_utilisateur("/x"))
+
+
 class TestLanceur(unittest.TestCase):
     def test_lanceur_ecrit_par_karediag(self):
         with tempfile.TemporaryDirectory() as d:
