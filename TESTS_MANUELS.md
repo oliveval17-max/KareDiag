@@ -163,7 +163,7 @@ et `findmnt /` montre toujours `rw`.
 
 ### D5. Formatage complet (Zone 14), disque de test
 Le script de formatage a été réécrit (disque passé en argument). Formatez le
-disque de test en ext4, puis en NTFS, puis en FAT32.
+disque de test en ext4, puis en NTFS, puis en exFAT, puis en FAT32.
 **Attendu** : « Formatage réussi » à chaque fois, et `lsblk -f /dev/sdX` montre
 une partition portant le nom choisi.
 
@@ -201,7 +201,7 @@ restent à faire sur un **NVMe ou M.2 secondaire sans importance**.
   température lisibles, ou un message clair si `nvme-cli` manque.
 - **E2. Suppression des partitions** (Zone 7) sur le NVMe de test. Attendu : plus
   aucune partition (`lsblk`), démontage préalable correct (noms en `…n1p1`).
-- **E3. Formatage** ext4, NTFS, FAT32 (Zone 7), vérifié avec `blkid`.
+- **E3. Formatage** ext4, NTFS, exFAT, FAT32 (Zone 7), vérifié avec `blkid`.
 - **E4. Clonage** NVMe de test → image, puis image → NVMe de test (Zone 4),
   avec arrêt puis reprise (comme D2 et D6). Attendu : refus si la destination
   est le disque système.
@@ -217,7 +217,7 @@ Disques de test uniquement. Pendant chaque opération : déplacez la fenêtre,
 tapez du texte dans un éditeur, ouvrez une page web.
 
 ### F1. Formatage et suppression des partitions (Zone 7) ⚠
-Formatez en ext4, NTFS puis FAT32, puis supprimez les partitions. Essayez de
+Formatez en ext4, NTFS, exFAT puis FAT32, puis supprimez les partitions. Essayez de
 fermer KareDiag pendant l'opération.
 **Attendu** : la fenêtre reste dessinée, la fermeture est ignorée jusqu'à la
 fin, puis tout redevient cliquable.
@@ -335,3 +335,12 @@ préversion) et précise qu'il ne fait pas partie de KareDiag.
 Faites une petite copie avec la Zone 17. **Attendu** : le fichier
 `rapport_sauvetage_karediag.txt` contient une ligne « Disque source : » avec
 le modèle et le numéro de série du disque d'où viennent les fichiers.
+
+### G7. Formatage exFAT (Zone 7)
+Sur un disque de test : « exFAT » dans la liste, nom « Photos iPhone ».
+**Attendu** : sous la ligne, la phrase d'aide sur les formats ; le disque
+formaté apparaît avec `blkid` en `TYPE="exfat"` et `LABEL="Photos_iPho"`
+(11 caractères maximum). Copiez-y un fichier de plus de 4 Go : il doit passer
+(en FAT32, il serait refusé). Si possible, branchez-le ensuite sur un
+iPhone (app Fichiers), un Windows ou un Mac : il doit être lu sans rien faire.
+Si `mkfs.exfat` manque, KareDiag doit proposer `sudo apt install exfatprogs`.

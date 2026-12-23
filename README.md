@@ -51,7 +51,7 @@ Remarques, bugs et idées sont les bienvenus : [ouvrir un ticket](https://github
 | 4 | Clonage disques/partitions | à la demande | Disque→disque, disque→image, image→disque, partition→partition (ddrescue), avec **empreinte SHA-256** calculée/vérifiée automatiquement après clonage |
 | 5 | Tests et formatage | 🔒 | Lecture et tests SMART (rapide, étendu), « Comprendre ce rapport » (verdict en clair, lexique, copie pour une IA) + dépannage avancé : réparation (fsck), test de surface, SSD/NVMe, formatage |
 | 6 | Parcage des têtes HDD | 🔒 | Lecture de l'état du disque (têtes en vol ou parquées, via `hdparm -C`) et réglage du délai de parcage (jamais / 300 s / 500 s) pour les disques mécaniques |
-| 7 | Partitionnement et formatage | 🔒 | Partitionnement et formatage cible (système de fichiers choisi dans la fenêtre déroulante) |
+| 7 | Partitionnement et formatage | 🔒 | Partitionnement et formatage cible : ext4, NTFS, **exFAT** (iPhone, Mac et Windows) ou FAT32, avec une aide au choix du format |
 | 8 | Tests des périphériques | non | Bus USB, réseau, périphériques d'entrée |
 | 9 | Audit global machine | à la demande | Score de santé /100, recommandations de sécurité, export HTML, historique |
 | 10 | Comparaison de rapports d'audit | non | Évolution avant/après du score et des recommandations entre deux audits |
@@ -105,7 +105,7 @@ Debian/Ubuntu/Mint/MX Linux :
 ```bash
 sudo apt install python3 python3-pyqt5 policykit-1 smartmontools \
     gddrescue testdisk hdparm lm-sensors nvme-cli parted util-linux \
-    usbutils pciutils
+    usbutils pciutils dosfstools ntfs-3g exfatprogs
 ```
 
 ### Utiliser KareDiag dans une session Live

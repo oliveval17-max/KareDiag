@@ -1059,6 +1059,57 @@ class TestZones(unittest.TestCase):
         self.assertEqual(n("$(rm -rf /); `x`", "NTFS"), "rm_-rf_x")
         self.assertEqual(n('-L "a"', "NTFS"), "L_a")
         self.assertEqual(n("  ", "ext4"), "KAREDIAG")
+        self.assertEqual(n("Photos iPhone 2026", "exFAT"), "Photos_iPho")  # casse gardée
+
+    def test_formats_proposes(self):
+        f = kd.KDiskApp()
+        formats = [f.combo_format.itemText(i) for i in range(f.combo_format.count())]
+        self.assertEqual(formats, ["ext4", "NTFS", "exFAT", "FAT32"])
+        for nom in formats:
+            self.assertIn(nom, kd.LONGUEUR_NOM_DISQUE)
+        aide = f.lbl_aide_formats.text()
+        self.assertIn("iPhone", aide)
+        self.assertIn("4 Go", aide)
+        f.close()
+
+    def test_option_nom_exfat(self):
+        def sortie(texte):
+            return lambda *a, **k: subprocess.CompletedProcess(a, 0, texte, "")
+        with mock.patch.object(kd.subprocess, "run", sortie("exfatprogs version : 1.2.2")):
+            self.assertEqual(kd.option_nom_exfat(), "-L")
+        with mock.patch.object(kd.subprocess, "run", sortie("mkexfatfs 1.3.0")):
+            self.assertEqual(kd.option_nom_exfat(), "-n")  # ancien exfat-utils
+        with mock.patch.object(kd.subprocess, "run", side_effect=FileNotFoundError):
+            self.assertEqual(kd.option_nom_exfat(), "-L")
+
+    def test_formatage_exfat_commande(self):
+        """La commande envoyée : partition Microsoft, mkfs.exfat avec le nom."""
+        f = kd.KDiskApp()
+        f.combo_disks.clear()
+        f.combo_disks.addItem("/dev/kdA - SAMSUNG 870 EVO [S/N: S6P] - 1T", "/dev/kdA")
+        f.combo_format.setCurrentText("exFAT")
+        commandes = []
+
+        def faux_executer(cmd, **k):
+            commandes.append(cmd)
+            return subprocess.CompletedProcess(cmd, 1, "", "simulé")
+        f.demonter_partitions = lambda d: []
+        with mock.patch.object(kd, "device_contient_systeme", lambda d: False), \
+                mock.patch.object(kd, "option_nom_exfat", lambda: "-L"), \
+                mock.patch.object(kd.shutil, "which", lambda n: "/bin/" + n), \
+                mock.patch.object(kd, "executer_commande", faux_executer), \
+                mock.patch.object(QInputDialog, "getText", return_value=("Photos iPhone", True)), \
+                mock.patch.object(QMessageBox, "question", return_value=QMessageBox.Yes), \
+                mock.patch.object(QMessageBox, "critical"), \
+                mock.patch.object(QMessageBox, "warning"), \
+                mock.patch.object(QMessageBox, "information"):
+            f.lancer_formatage()
+        scripts = [c[c.index("bash") + 2] for c in commandes if "bash" in c]
+        self.assertEqual(len(scripts), 1)
+        self.assertIn('mkpart "KareDiag" ntfs 1MiB', scripts[0])
+        self.assertIn('mkfs.exfat -L Photos_iPho "/dev/$part"', scripts[0])
+        self.assertEqual(commandes[0][-1], "/dev/kdA")
+        f.close()
 
     def sauvetage(self, dossier, nombre, taille):
         source = os.path.join(dossier, "src")

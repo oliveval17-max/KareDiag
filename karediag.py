@@ -3645,7 +3645,21 @@ exit $rc
 '''
 
 
-LONGUEUR_NOM_DISQUE = {"ext4": 16, "NTFS": 32, "FAT32": 11}
+LONGUEUR_NOM_DISQUE = {"ext4": 16, "NTFS": 32, "exFAT": 11, "FAT32": 11}
+FORMATS_DISQUE = ["ext4", "NTFS", "exFAT", "FAT32"]
+AIDE_FORMATS = ("Quel format ? <b>exFAT</b> : iPhone, Mac et Windows (le plus polyvalent) · "
+                "<b>NTFS</b> : Windows · <b>ext4</b> : Linux · <b>FAT32</b> : vieux appareils "
+                "(fichiers de 4 Go maximum, trop peu pour une vidéo).")
+
+
+def option_nom_exfat():
+    """Option du nom de disque de mkfs.exfat : « -L » pour exfatprogs (actuel),
+    « -n » pour l'ancien exfat-utils."""
+    try:
+        res = subprocess.run(["mkfs.exfat", "-V"], capture_output=True, text=True, timeout=10)
+    except (OSError, subprocess.SubprocessError):
+        return "-L"
+    return "-L" if "exfatprogs" in (res.stdout + res.stderr) else "-n"
 
 
 def nettoyer_nom_disque(nom, format_choisi):
@@ -5024,6 +5038,7 @@ class KOutilsDisquesWindow(DialogueAvecNettoyage):
         "fat32": ("fsck.vfat", ["-n"], ["-a"]),
         "msdos": ("fsck.vfat", ["-n"], ["-a"]),
         "ntfs": ("ntfsfix", ["-n"], ["-d"]),
+        "exfat": ("fsck.exfat", ["-n"], ["-y"]),
     }
 
     def __init__(self, parent=None, disque_courant=None):
@@ -5109,7 +5124,7 @@ class KOutilsDisquesWindow(DialogueAvecNettoyage):
         row_fs.addWidget(self.btn_reparer_fs)
         lay_fs.addLayout(row_fs)
         self.lbl_fs_info = QLabel(
-            "ext2/3/4 : e2fsck — xfs : xfs_repair — vfat : fsck.vfat — ntfs : ntfsfix — btrfs : scrub (monté)."
+            "ext2/3/4 : e2fsck — xfs : xfs_repair — vfat : fsck.vfat — ntfs : ntfsfix — exfat : fsck.exfat — btrfs : scrub (monté)."
         )
         self.lbl_fs_info.setStyleSheet("color: #606b7d; font-style: italic;")
         self.lbl_fs_info.setWordWrap(True)
@@ -5322,7 +5337,7 @@ class KOutilsDisquesWindow(DialogueAvecNettoyage):
                     self, "Outil manquant",
                     f"{outil} est introuvable sur ce système.\n"
                     "Installez le paquet requis :\n\n"
-                    "sudo apt install e2fsprogs  (ou xfsprogs, dosfstools, ntfs-3g)"
+                    "sudo apt install e2fsprogs  (ou xfsprogs, dosfstools, ntfs-3g, exfatprogs)"
                 )
                 return
             if mp:
@@ -8618,7 +8633,7 @@ class KDiskApp(QMainWindow):
         self.btn_del_part.clicked.connect(self.supprimer_partitions)
 
         self.combo_format = QComboBox()
-        self.combo_format.addItems(["ext4", "NTFS", "FAT32"])
+        self.combo_format.addItems(FORMATS_DISQUE)
         self.combo_format.setFixedWidth(80)
 
         self.btn_format = QPushButton("Formater")
@@ -8633,9 +8648,17 @@ class KDiskApp(QMainWindow):
         layout_zone7.addWidget(self.combo_format)
         layout_zone7.addWidget(self.btn_format)
         layout_zone7.addWidget(self.lbl_warning_format, stretch=1)
-        layout_zone7.setContentsMargins(9, 2, 9, 2)
+        layout_zone7.setContentsMargins(0, 0, 0, 0)
+        self.lbl_aide_formats = QLabel(AIDE_FORMATS)
+        self.lbl_aide_formats.setTextFormat(Qt.RichText)
+        self.lbl_aide_formats.setWordWrap(True)
+        self.lbl_aide_formats.setStyleSheet("color: #abb2bf;")
+        conteneur_zone7 = QVBoxLayout()
+        conteneur_zone7.addLayout(layout_zone7)
+        conteneur_zone7.addWidget(self.lbl_aide_formats)
+        conteneur_zone7.setContentsMargins(9, 2, 9, 2)
         self.group_zone7.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Fixed)
-        self.group_zone7.setLayout(layout_zone7)
+        self.group_zone7.setLayout(conteneur_zone7)
         main_layout.addWidget(self.group_zone7)
         self.zones_privilegiees.append(self.group_zone7)
 
@@ -9075,11 +9098,16 @@ class KDiskApp(QMainWindow):
         if proprietaire is None:
             proprietaire = (os.getuid(), os.getgid())
         option_proprietaire = "-E root_owner=%d:%d" % proprietaire
+        option_exfat = option_nom_exfat() if format_choisi == "exFAT" else "-L"
         reglages = {
             "ext4": {"outil": "mkfs.ext4", "paquet": "e2fsprogs", "type": "ext4",
                      "mkfs": f'mkfs.ext4 -F {option_proprietaire} -L {nom} "/dev/$part"'},
             "NTFS": {"outil": "mkfs.ntfs", "paquet": "ntfs-3g", "type": "ntfs",
                      "mkfs": f'mkfs.ntfs -f -L {nom} "/dev/$part"'},
+            # Partition « données Microsoft », comme NTFS : c'est le type
+            # qu'attendent Windows, macOS et l'iPhone pour un disque exFAT.
+            "exFAT": {"outil": "mkfs.exfat", "paquet": "exfatprogs", "type": "ntfs",
+                      "mkfs": f'mkfs.exfat {option_exfat} {nom} "/dev/$part"'},
             "FAT32": {"outil": "mkfs.fat", "paquet": "dosfstools", "type": "fat32",
                       "mkfs": f'mkfs.fat -F32 -n {nom} "/dev/$part"'},
         }

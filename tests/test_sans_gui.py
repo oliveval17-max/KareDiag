@@ -1141,6 +1141,7 @@ class TestFormatageEtImages(unittest.TestCase):
     def test_script_formatage_syntaxe_et_argument(self):
         for type_p, mkfs in (("ext4", 'mkfs.ext4 -F -L KAREDIAG "/dev/$part"'),
                              ("ntfs", 'mkfs.ntfs -f -L KAREDIAG "/dev/$part"'),
+                             ("ntfs", 'mkfs.exfat -L KAREDIAG "/dev/$part"'),
                              ("fat32", 'mkfs.fat -F32 -n KAREDIAG "/dev/$part"')):
             script = self.script_formatage(type_p, mkfs)
             r = subprocess.run(["bash", "-n", "-c", script],
