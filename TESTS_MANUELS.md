@@ -26,7 +26,7 @@ pas la version déjà installée par le paquet.
 n'êtes pas root, c'est normal), puis la fenêtre KareDiag s'ouvre après la
 demande de mot de passe habituelle.
 
-## A. Tests sans risque (Mint ou Kaisen)
+## A. Tests sans risque (Mint, MX Linux ou Zorin OS)
 
 ### A1. Propriété des fichiers après un audit
 1. Zone 9 : lancez un audit.
@@ -35,10 +35,10 @@ demande de mot de passe habituelle.
 **Attendu** : le propriétaire est **votre nom d'utilisateur**, pas `root`.
 
 ### A2. Lanceur et icône
-Dans un terminal : `ls -la ~/.local/share/applications/karediag.desktop`
-
-**Attendu** : propriétaire = votre nom d'utilisateur. Le lanceur « KareDiag »
-apparaît dans le menu avec son icône.
+KareDiag installé par le paquet : le lanceur « KareDiag » apparaît **une seule
+fois** dans le menu, avec son icône, et ouvre la version installée.
+`ls ~/.local/share/applications/karediag.desktop` doit répondre que le fichier
+n'existe pas (depuis la 8.8.10, seul le lanceur du paquet est utilisé).
 
 ### A3. Historique corrompu : rien n'est perdu
 1. Fermez KareDiag.
@@ -107,10 +107,10 @@ Formatez directement la clé de test : `sudo mkfs.ext4 -F /dev/sdX` (le disque
 entier, **pas** sdX1). Zone 17, « Rafraîchir ». **Attendu** : `/dev/sdX`
 apparaît dans la liste.
 
-## C. Spécifique session Live (Kaisen sur clé)
+## C. Spécifique session Live (MX Linux ou Zorin OS sur clé)
 
 ### C1. La clé de démarrage est protégée
-1. Démarrez Kaisen en Live depuis votre clé.
+1. Démarrez en Live depuis votre clé (MX Linux, Zorin OS...).
 2. Zone 7 : sélectionnez **le disque de la clé Live** comme cible, puis
    lancez le formatage ou la suppression des partitions.
 
@@ -121,6 +121,7 @@ support de démarrage (clé Live) », **avant** toute confirmation.
 
 ### C2. Même vérification en clonage
 Zone 4 : choisissez la clé Live comme **destination**. **Attendu** : refus.
+
 
 ## Que m'envoyer
 - Pour chaque test : OK / KO / pas testé.
@@ -162,7 +163,7 @@ et `findmnt /` montre toujours `rw`.
 
 ### D5. Formatage complet (Zone 14), disque de test
 Le script de formatage a été réécrit (disque passé en argument). Formatez le
-disque de test en ext4, puis en NTFS, puis en FAT32.
+disque de test en ext4, puis en NTFS, puis en exFAT, puis en FAT32.
 **Attendu** : « Formatage réussi » à chaque fois, et `lsblk -f /dev/sdX` montre
 une partition portant le nom choisi.
 
@@ -182,13 +183,41 @@ Disques de test uniquement (le test 3 écrit sur le disque SOURCE de test).
    **Attendu** : la boîte affiche « ⚠ Le début du disque source a CHANGÉ... »
    et « Repartir de zéro » est le bouton par défaut.
 
+## E. Disques NVMe et M.2 (à faire — pas encore réalisés en réel)
+
+Les tests destructifs ci-dessus ont été faits sur des disques SATA/USB. Ceux-ci
+restent à faire sur un **NVMe ou M.2 secondaire sans importance**.
+
+> ⚠ **Règle de sécurité absolue** : en ajoutant un second NVMe, Linux peut
+> **renuméroter** les disques : le disque système peut devenir `nvme1n1` au
+> lieu de `nvme0n1`. Identifiez toujours le disque de test par son **MODÈLE,
+> sa TAILLE et son NUMÉRO DE SÉRIE**, jamais par son nom :
+> `lsblk -o NAME,SIZE,MODEL,SERIAL,MOUNTPOINTS`. Le disque qui porte `/` et
+> `/boot/efi` ne doit jamais être touché.
+
+À vérifier, un par un :
+- **E1. Attributs NVMe** (Zone 5, « Attributs NVMe ») : avec le disque entier
+  sélectionné, puis avec une de ses partitions (`nvmeXn1pY`). Attendu : usure et
+  température lisibles, ou un message clair si `nvme-cli` manque.
+- **E2. Suppression des partitions** (Zone 7) sur le NVMe de test. Attendu : plus
+  aucune partition (`lsblk`), démontage préalable correct (noms en `…n1p1`).
+- **E3. Formatage** ext4, NTFS, exFAT, FAT32 (Zone 7), vérifié avec `blkid`.
+- **E4. Clonage** NVMe de test → image, puis image → NVMe de test (Zone 4),
+  avec arrêt puis reprise (comme D2 et D6). Attendu : refus si la destination
+  est le disque système.
+- **E5. Protection du système** : sélectionner le NVMe système en Zone 7 et en
+  Zone 4 comme cible. Attendu : « Opération interdite », avant toute confirmation.
+- **E6. Sauvetage en lecture seule** (Zone 17) d'une partition du NVMe de test.
+- **E7. « Comprendre ce rapport »** (Zone 5, 8.8.10) sur le NVMe : verdict et
+  lexique lisibles (usure, réserve, erreurs de données).
+
 ## F. Fluidité pendant les tâches de fond (version 8.8.0)
 
 Disques de test uniquement. Pendant chaque opération : déplacez la fenêtre,
 tapez du texte dans un éditeur, ouvrez une page web.
 
 ### F1. Formatage et suppression des partitions (Zone 7) ⚠
-Formatez en ext4, NTFS puis FAT32, puis supprimez les partitions. Essayez de
+Formatez en ext4, NTFS, exFAT puis FAT32, puis supprimez les partitions. Essayez de
 fermer KareDiag pendant l'opération.
 **Attendu** : la fenêtre reste dessinée, la fermeture est ignorée jusqu'à la
 fin, puis tout redevient cliquable.
@@ -257,3 +286,61 @@ Lecture SMART sur un disque en veille, puis surveillance à 1 s.
    « Choisir le disque... ». **Attendu** : la clé est grisée, « clé de
    démarrage Linux : non utilisable ici » (8.8.8). Elle reste formatable en
    Zone 7.
+
+## G. Version 8.8.10
+
+### G1. « Comprendre ce rapport » (Zone 5)
+1. Disque **sain** : choisissez-le en Zone 2, puis « Comprendre ce rapport ».
+   **Attendu** : « ⚪ Aucun signe d'alerte détecté », jamais « BON », et le
+   lexique de ses attributs en français.
+2. Disque **avec des secteurs réalloués ou en attente** (s'il en traîne un).
+   **Attendu** : « 🔴 Arrêtez d'utiliser ce disque », raison affichée en haut.
+   Notez la valeur de « Secteurs réalloués » et comparez avec « Rapport général ».
+3. Un **SSD** ou un **NVMe** si vous en avez un. **Attendu** : verdict cohérent,
+   lexique lisible (usure, réserve, erreurs de données).
+4. Disque derrière l'adaptateur Realtek RTL9201 : le verdict doit s'afficher.
+5. « Copier pour une IA », puis collez dans un éditeur de texte.
+   **Attendu** : consigne en tête, rapport complet, **aucun numéro de série**
+   (ni « Serial Number », ni « LU WWN »). Si rien ne se colle, essayez
+   « Enregistrer pour une IA (.txt) » : un fichier apparaît sur le bureau.
+
+### G2. Ancien raccourci du menu
+1. Recréez la situation de la 8.6.6 : `mkdir -p ~/KD-ancien && cp /usr/share/karediag/karediag.py ~/KD-ancien/`
+   puis `python3 ~/KD-ancien/karediag.py` une fois, et refermez-le.
+2. Installez le paquet 8.8.10.
+   **Attendu** : le message « ancien raccourci du menu retiré », puis
+   KareDiag ouvert depuis le menu affiche 8.8.10 en Zone 18.
+3. Relancez `python3 ~/KD-ancien/karediag.py`. **Attendu** : si sa version
+   diffère, un avertissement indique la version du paquet installé.
+   Puis `rm -r ~/KD-ancien`.
+
+### G3. Bilan de PhotoRec (Zone 3)
+Lancez PhotoRec sur un disque de test (les 40 vidéos d'essai conviennent),
+vers un autre disque. **Attendu** : à la fin, le nombre de fichiers par
+famille, le dossier, « vos fichiers sont à l'abri », et un bouton « Ouvrir le
+dossier » qui ouvre votre gestionnaire de fichiers **en tant que vous** (pas
+en administrateur). Recommencez en cliquant sur « Arrêter » en cours de route :
+le bilan indique « avant l'arrêt ».
+
+### G4. Formats de la Zone 17
+**Attendu** : aucune case cochée à l'ouverture, la phrase « Dans le doute,
+cochez tout » au-dessus, et un bouton « Tout cocher » qui devient « Tout
+décocher » quand toutes les cases le sont.
+
+### G5. Guide (Zone 16)
+**Attendu** : un paragraphe présente Reclaim, ses limites (pas d'ext4,
+préversion) et précise qu'il ne fait pas partie de KareDiag.
+
+### G6. Rapport de sauvetage (Zone 17)
+Faites une petite copie avec la Zone 17. **Attendu** : le fichier
+`rapport_sauvetage_karediag.txt` contient une ligne « Disque source : » avec
+le modèle et le numéro de série du disque d'où viennent les fichiers.
+
+### G7. Formatage exFAT (Zone 7)
+Sur un disque de test : « exFAT » dans la liste, nom « Photos iPhone ».
+**Attendu** : sous la ligne, la phrase d'aide sur les formats ; le disque
+formaté apparaît avec `blkid` en `TYPE="exfat"` et `LABEL="Photos_iPho"`
+(11 caractères maximum). Copiez-y un fichier de plus de 4 Go : il doit passer
+(en FAT32, il serait refusé). Si possible, branchez-le ensuite sur un
+iPhone (app Fichiers), un Windows ou un Mac : il doit être lu sans rien faire.
+Si `mkfs.exfat` manque, KareDiag doit proposer `sudo apt install exfatprogs`.

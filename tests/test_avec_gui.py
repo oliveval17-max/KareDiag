@@ -71,7 +71,8 @@ class TestArrierePlan(unittest.TestCase):
         self.assertLess(b.silence, GEL_MAX)
 
     def test_erreurs_transmises(self):
-        with self.assertRaises(FileNotFoundError):
+        # PermissionError si un dossier du PATH est illisible (test sans root).
+        with self.assertRaises((FileNotFoundError, PermissionError)):
             kd.executer_commande(["commande-inexistante-kd"])
         with self.assertRaises(subprocess.TimeoutExpired):
             kd.executer_commande(["sleep", "5"], timeout=0.2)
@@ -119,6 +120,283 @@ class TestArrierePlan(unittest.TestCase):
         kd.en_arriere_plan(travail, log_fn=lambda m: recus.append(
             (m, QThread.currentThread() == app.thread())))
         self.assertEqual(recus, [(i, True) for i in range(5)])
+
+
+def attribut(numero, nom, brut, valeur=100, seuil=10, echec=""):
+    return {"id": numero, "name": nom, "value": valeur, "worst": valeur, "thresh": seuil,
+            "when_failed": echec, "raw": {"value": 0, "string": str(brut)}}
+
+
+def disque_sata(*attributs, passe=True, heures=12000, temperature=35, rotation=7200):
+    return {"model_name": "TOSHIBA HDWD110", "serial_number": "92SZ1D4NS",
+            "rotation_rate": rotation, "smart_status": {"passed": passe},
+            "power_on_time": {"hours": heures}, "temperature": {"current": temperature},
+            "ata_smart_data": {"self_test": {"status": {"value": 0}}},
+            "ata_smart_attributes": {"table": [
+                attribut(1, "Raw_Read_Error_Rate", 123456789),  # Seagate : sans gravité
+                attribut(5, "Reallocated_Sector_Ct", 0),
+                attribut(9, "Power_On_Hours", heures),
+                attribut(188, "Command_Timeout", "0 0 0"),
+                attribut(194, "Temperature_Celsius", f"{temperature} (Min/Max 20/45)"),
+                attribut(197, "Current_Pending_Sector", 0),
+                attribut(198, "Offline_Uncorrectable", 0),
+                attribut(199, "UDMA_CRC_Error_Count", 0),
+            ] + list(attributs)}}
+
+
+def nvme(**champs):
+    journal = {"critical_warning": 0, "temperature": 40, "available_spare": 100,
+               "available_spare_threshold": 10, "percentage_used": 3, "media_errors": 0,
+               "num_err_log_entries": 57, "unsafe_shutdowns": 12}
+    journal.update(champs)
+    return {"model_name": "Samsung SSD 980", "serial_number": "S64DNX0R123456",
+            "smart_status": {"passed": True}, "nvme_smart_health_information_log": journal}
+
+
+class TestComprendreSmart(unittest.TestCase):
+    """Zone 5, « Comprendre ce rapport » : ne jamais rassurer à tort."""
+
+    def verdict(self, donnees):
+        return kd.analyser_sante_smart(donnees)["verdict"]
+
+    def remplacer(self, donnees, numero, brut, **reste):
+        table = donnees["ata_smart_attributes"]["table"]
+        for i, a in enumerate(table):
+            if a["id"] == numero:
+                table[i] = attribut(numero, a["name"], brut, **reste)
+        return donnees
+
+    def test_disque_sans_alerte_jamais_dit_bon(self):
+        analyse = kd.analyser_sante_smart(disque_sata())
+        self.assertEqual(analyse["verdict"], "blanc")
+        titre, conseil = kd.VERDICTS_SMART["blanc"][1:]
+        self.assertNotIn("BON", titre + conseil)
+        self.assertIn("ne garantit PAS", conseil)
+
+    def test_verdict_passed_mais_secteurs_abimes(self):
+        """Le cas qui trompait l'ancien « Rapport rédigé »."""
+        for numero, brut in ((5, 12), (197, 3), (198, 1), (187, 2), (196, 4)):
+            donnees = disque_sata(attribut(187, "Reported_Uncorrect", 0),
+                                  attribut(196, "Reallocated_Event_Count", 0))
+            self.remplacer(donnees, numero, brut)
+            analyse = kd.analyser_sante_smart(donnees)
+            self.assertEqual(analyse["verdict"], "rouge", numero)
+            self.assertEqual(analyse["lignes"][0][3], "rouge")  # le plus grave en tête
+            self.assertIn(str(brut), " ".join(analyse["raisons"]))
+
+    def test_vrai_disque_use_d_un_testeur(self):
+        """Rapport réel envoyé par un testeur : la 8.8.9 disait « BON »."""
+        chemin = os.path.join(os.path.dirname(__file__), "donnees", "smart_hdd_use_testeur.txt")
+        table = []
+        with open(chemin, encoding="utf-8") as f:
+            for ligne in f:
+                champs = ligne.split()
+                if len(champs) >= 10 and champs[0].isdigit():
+                    echec = "" if champs[8] == "-" else champs[8]
+                    table.append(attribut(int(champs[0]), champs[1], " ".join(champs[9:]),
+                                          valeur=int(champs[3]), seuil=int(champs[5]),
+                                          echec=echec))
+        self.assertEqual(len(table), 20)
+        donnees = {"smart_status": {"passed": True}, "rotation_rate": 7200,
+                   "power_on_time": {"hours": 33597}, "temperature": {"current": 25},
+                   "ata_smart_attributes": {"table": table}}
+        analyse = kd.analyser_sante_smart(donnees)
+        self.assertEqual(analyse["verdict"], "rouge")
+        raisons = " ".join(analyse["raisons"])
+        for attendu in ("111", "70", "64", "chauffé", "638774"):
+            self.assertIn(attendu, raisons)
+        self.assertNotIn("passé sous le seuil", raisons)
+        niveaux = {nom: niveau for nom, _, _, niveau in analyse["lignes"]}
+        self.assertEqual(niveaux["Parcages des têtes (n°193)"], "orange")
+        self.assertIsNone(niveaux["Erreurs de lecture brutes (n°1)"])  # Seagate : sans gravité
+
+    def test_parcages_normaux_sans_alerte(self):
+        donnees = disque_sata(attribut(193, "Load_Cycle_Count", 15000, valeur=95, seuil=0))
+        self.assertEqual(self.verdict(donnees), "blanc")
+
+    def test_cas_rouges(self):
+        self.assertEqual(self.verdict(disque_sata(passe=False)), "rouge")
+        donnees = disque_sata()
+        donnees["ata_smart_data"]["self_test"]["status"]["value"] = 0x79
+        self.assertEqual(self.verdict(donnees), "rouge")
+        for echec in ("now", "FAILING_NOW"):
+            donnees = self.remplacer(disque_sata(), 1, 0, valeur=5, seuil=6, echec=echec)
+            self.assertEqual(self.verdict(donnees), "rouge")
+
+    def test_cas_orange(self):
+        self.assertEqual(self.verdict(self.remplacer(disque_sata(), 199, 40)), "orange")
+        self.assertEqual(self.verdict(disque_sata(temperature=58)), "orange")
+        self.assertEqual(self.verdict(disque_sata(heures=45000)), "orange")
+        self.assertEqual(self.verdict(disque_sata(attribut(177, "Wear_Leveling_Count", 900,
+                                                          valeur=8, seuil=0), rotation=0)),
+                         "orange")
+        donnees = self.remplacer(disque_sata(), 1, 0, valeur=50, seuil=6, echec="past")
+        self.assertEqual(self.verdict(donnees), "orange")
+        # Un SSD tiède n'est pas une alerte.
+        self.assertEqual(self.verdict(disque_sata(temperature=58, rotation=0)), "blanc")
+
+    def test_nvme(self):
+        self.assertEqual(self.verdict(nvme()), "blanc")  # 57 entrées de journal : normal
+        self.assertEqual(self.verdict(nvme(media_errors=2)), "rouge")
+        self.assertEqual(self.verdict(nvme(critical_warning=4)), "rouge")
+        self.assertEqual(self.verdict(nvme(available_spare=5)), "rouge")
+        self.assertEqual(self.verdict(nvme(percentage_used=104)), "rouge")
+        self.assertEqual(self.verdict(nvme(percentage_used=93)), "orange")
+
+    def test_rien_a_lire(self):
+        self.assertEqual(self.verdict({}), "inconnu")
+        self.assertEqual(self.verdict({"model_name": "Clé USB"}), "inconnu")
+
+    def test_lexique_en_clair(self):
+        html = kd.html_comprendre_smart(kd.analyser_sante_smart(
+            self.remplacer(disque_sata(attribut(240, "Head_Flying_Hours", 9)), 197, 3)))
+        for attendu in ("Secteurs en attente", "Zones que le disque n", "Pourquoi ce verdict",
+                        "Attribut du fabricant (Head_Flying_Hours)"):
+            self.assertIn(attendu, html)
+
+    def test_numero_de_serie_masque_pour_l_ia(self):
+        rapport = ("Device Model:     TOSHIBA HDWD110\nSerial Number:    92SZ1D4NS\n"
+                   "LU WWN Device Id: 5 000039 fc5e9d75d\nSN rappelé : 92SZ1D4NS\n"
+                   "Namespace 1 IEEE EUI-64: 002538 b311b0e4d5\n")
+        texte = kd.texte_pour_ia(rapport, {"serial_number": "92SZ1D4NS"})
+        for secret in ("92SZ1D4NS", "fc5e9d75d", "b311b0e4d5"):
+            self.assertNotIn(secret, texte)
+        self.assertIn("TOSHIBA HDWD110", texte)
+        self.assertTrue(texte.startswith(kd.CONSIGNE_IA))
+        self.assertIn("Ne me rassure pas", texte)
+
+    def test_fenetre_et_bouton(self):
+        rapport = "Device Model: TOSHIBA\nSerial Number:    92SZ1D4NS\n"
+        donnees = self.remplacer(disque_sata(), 5, 12)
+
+        def faux_run(args, **kw):
+            sortie = json.dumps(donnees) if "-j" in args else rapport
+            return subprocess.CompletedProcess(args, 4, sortie, "")
+
+        f = kd.KDiskApp()
+        f.combo_disks.clear()
+        f.combo_disks.addItem("/dev/kdA - TOSHIBA", "/dev/kdA")
+        self.assertEqual(f.btn_rep_redige.text(), "Comprendre ce rapport")
+        with mock.patch.object(kd.subprocess, "run", faux_run), \
+                mock.patch.object(kd.shutil, "which", lambda n: "/bin/" + n), \
+                mock.patch.object(kd.KComprendreSmartWindow, "exec_"), \
+                mock.patch.object(QMessageBox, "critical") as critique:
+            f.comprendre_rapport_smart()
+        self.assertEqual(critique.call_count, 0)
+        fenetre = f.fenetre_comprendre
+        self.assertIn("Arrêtez", fenetre.lbl_verdict.text())
+        with mock.patch.object(QMessageBox, "information"):
+            fenetre.copier_pour_ia()
+        copie = QApplication.clipboard().text()
+        self.assertIn("Device Model: TOSHIBA", copie)
+        self.assertNotIn("92SZ1D4NS", copie)
+        fenetre.close()
+        f.close()
+
+
+class TestBilanPhotoRec(unittest.TestCase):
+    """Fin de PhotoRec : rassurer sans faire trier."""
+
+    def test_bilan_par_famille(self):
+        with tempfile.TemporaryDirectory() as d:
+            ancien = os.path.join(d, "recup.1")
+            nouveau = os.path.join(d, "recup.2")
+            for dossier, noms in ((ancien, ["f1.jpg"]),
+                                  (nouveau, ["f2.JPG", "f3.png", "f4.pdf", "f5.mp4",
+                                             "f6.xyz", "f7", "report.xml"])):
+                os.makedirs(dossier)
+                for nom in noms:
+                    open(os.path.join(dossier, nom), "w").close()
+            bilan = kd.bilan_recuperation([nouveau])
+            self.assertEqual((bilan["photos"], bilan["documents"], bilan["vidéos"],
+                              bilan["autres"], bilan["musiques"]), (2, 1, 1, 2, 0))
+            self.assertEqual(kd.texte_bilan_recuperation(bilan),
+                             "2 photos • 1 vidéo • 1 document • 2 autres")
+            self.assertEqual(kd.texte_bilan_recuperation({"photos": 2104}), "2 104 photos")
+
+            # Fenêtre : seuls les dossiers créés par CETTE récupération comptent.
+            f = kd.KRecuperationWindow()
+            f.txt_dest.setText(d)
+            f.dossier_photorec = d
+            f.dossiers_avant = {ancien}
+            vus = []
+
+            def exec_boite(boite):
+                vus.append(boite.text())
+                return 0
+
+            with mock.patch.object(QMessageBox, "exec_", exec_boite), \
+                    mock.patch.object(kd, "rendre_proprietaire"):
+                f.operation_terminee("PhotoRec", 0, QProcess.NormalExit)
+                f.arret_demande = True
+                f.operation_terminee("PhotoRec", 0, QProcess.CrashExit)
+                f.dossiers_avant = {ancien, nouveau}
+                f.arret_demande = False
+                f.operation_terminee("PhotoRec", 0, QProcess.NormalExit)
+            self.assertIn("6 fichier(s) récupéré(s), dans", vus[0])
+            self.assertIn("2 photos", vus[0])
+            self.assertIn("à l'abri", vus[0])
+            self.assertIn("avant l'arrêt", vus[1])
+            self.assertIn("aucun fichier", vus[2])
+            f.close()
+
+    def test_ouvrir_dossier_jamais_en_root(self):
+        lances = []
+        with mock.patch.object(kd.shutil, "which", lambda n: "/bin/" + n), \
+                mock.patch.object(kd, "est_root", lambda: True), \
+                mock.patch.object(kd, "uid_proprietaire_original", lambda: (1000, 1000)), \
+                mock.patch.object(kd, "nom_utilisateur_original", lambda: "olivier"), \
+                mock.patch.object(kd.pwd, "getpwuid",
+                                  lambda u: mock.Mock(pw_dir="/home/olivier")), \
+                mock.patch.object(kd.subprocess, "Popen",
+                                  lambda c, **k: lances.append(c)):
+            self.assertTrue(kd.ouvrir_dossier_utilisateur("/media/x/Recup"))
+            self.assertEqual(lances[0][:4], ["runuser", "-u", "olivier", "--"])
+            self.assertEqual(lances[0][-2:], ["xdg-open", "/media/x/Recup"])
+            self.assertIn("XDG_RUNTIME_DIR=/run/user/1000", lances[0])
+        with mock.patch.object(kd, "est_root", lambda: True), \
+                mock.patch.object(kd, "uid_proprietaire_original", lambda: None):
+            self.assertFalse(kd.ouvrir_dossier_utilisateur("/x"))
+
+
+class TestFormatsZone17(unittest.TestCase):
+    def test_rien_coche_et_tout_cocher(self):
+        f = kd.KSauvetageWindow()
+        cases = f.chk_familles.values()
+        self.assertFalse(any(c.isChecked() for c in cases))  # le choix reste à l'utilisateur
+        QTest.mouseClick(f.btn_tout_cocher, Qt.LeftButton)
+        self.assertTrue(all(c.isChecked() for c in cases))
+        self.assertEqual(f.btn_tout_cocher.text(), "Tout décocher")
+        f.chk_familles["Audio"].setChecked(False)
+        self.assertEqual(f.btn_tout_cocher.text(), "Tout cocher")
+        QTest.mouseClick(f.btn_tout_cocher, Qt.LeftButton)
+        self.assertTrue(all(c.isChecked() for c in cases))
+        QTest.mouseClick(f.btn_tout_cocher, Qt.LeftButton)
+        self.assertFalse(any(c.isChecked() for c in cases))
+        f.close()
+
+
+class TestLanceur(unittest.TestCase):
+    def test_lanceur_ecrit_par_karediag(self):
+        with tempfile.TemporaryDirectory() as d:
+            def ecrire(nom, texte):
+                chemin = os.path.join(d, nom)
+                with open(chemin, "w", encoding="utf-8") as f:
+                    f.write(texte)
+                return chemin
+            ancien = ecrire("a", '[Desktop Entry]\nName=KareDiag\n'
+                                 'Exec=python3 "/home/x/KareDiag-test/karediag.py"\n')
+            perso = ecrire("b", "[Desktop Entry]\nName=KareDiag\nExec=/opt/karediag\n")
+            lien = os.path.join(d, "c")
+            os.symlink(ancien, lien)
+            self.assertTrue(kd.lanceur_cree_par_karediag(ancien))
+            self.assertFalse(kd.lanceur_cree_par_karediag(perso))
+            self.assertFalse(kd.lanceur_cree_par_karediag(lien))
+            self.assertFalse(kd.lanceur_cree_par_karediag(os.path.join(d, "absent")))
+            source = ecrire("k.py", 'x = 1\nVERSION_APPLICATION = "8.8.10"\n')
+            self.assertEqual(kd.version_du_paquet(source), "8.8.10")
+            self.assertIsNone(kd.version_du_paquet(os.path.join(d, "absent")))
+        self.assertLess(kd.version_tuple("8.8.9"), kd.version_tuple("8.8.10"))
 
 
 class TestZones(unittest.TestCase):
@@ -581,6 +859,13 @@ class TestZones(unittest.TestCase):
         f = self.reperer({a: "S", b: "D"}, {a: "S", c: "S/N inconnu"}, [{a}, {a, c}])
         self.assertIsNone(f.choisi)
         self.assertIn("AUTRE disque", f.info)
+        # Identité du disque débranché illisible (lsblk en échec) : pas de choix d'office.
+        vraie = kd.identite_affichee
+        with mock.patch.object(kd, "identite_affichee",
+                               lambda c, blocs: None if c == b else vraie(c, blocs)):
+            f = self.reperer({a: "S", b: "D"}, {a: "S", c: "AUTRE"}, [{a}, {a, c}])
+        self.assertIsNone(f.choisi)
+        self.assertIn("n'a pas pu lire", f.info)
         # Premier branchement : rien à comparer, sélectionné.
         f = self.reperer({a: "S"}, {a: "S", c: "S/N inconnu"}, [{a}, {a, c}])
         self.assertEqual(f.choisi, c)
@@ -656,6 +941,26 @@ class TestZones(unittest.TestCase):
                                   subprocess.CompletedProcess(a, 0, "/endroit/inconnu\n", "")):
             self.assertTrue(kd.device_contient_systeme("/dev/sdz"))
             self.assertFalse(kd.device_contient_systeme("/dev/sdb"))
+
+    def test_cle_live_non_identifiee_demande_confirmation(self):
+        with tempfile.TemporaryDirectory() as dossier:
+            d = kd.destinations_depuis_lsblk(self.LSBLK, {"/dev/sda"})[:1]
+            d[0].update(libre=None, lecture_seule=False, doute_live=True)
+            with mock.patch.object(kd, "lister_destinations", lambda exclus: d), \
+                    mock.patch.object(kd, "disques_sous_jacents", lambda c: {"/dev/sda"}), \
+                    mock.patch.object(kd, "signature_disque", lambda n: "1"), \
+                    mock.patch.object(kd, "ouvrir_disque", lambda x: (dossier, None)), \
+                    mock.patch.object(QMessageBox, "question",
+                                      return_value=QMessageBox.No) as question:
+                f = kd.FenetreDestination(None, "/dev/sda1", "Sauvetage")
+                f.liste.setCurrentRow(0)
+                f.valider()
+                self.assertIsNone(f.chemin)
+                self.assertIn("clé", question.call_args[0][2])
+                self.assertEqual(question.call_args[0][4], QMessageBox.No)
+                question.return_value = QMessageBox.Yes
+                f.valider()
+                self.assertIsNotNone(f.chemin)
 
     def test_fenetre_destination(self):
         with tempfile.TemporaryDirectory() as dossier:
@@ -754,6 +1059,57 @@ class TestZones(unittest.TestCase):
         self.assertEqual(n("$(rm -rf /); `x`", "NTFS"), "rm_-rf_x")
         self.assertEqual(n('-L "a"', "NTFS"), "L_a")
         self.assertEqual(n("  ", "ext4"), "KAREDIAG")
+        self.assertEqual(n("Photos iPhone 2026", "exFAT"), "Photos_iPho")  # casse gardée
+
+    def test_formats_proposes(self):
+        f = kd.KDiskApp()
+        formats = [f.combo_format.itemText(i) for i in range(f.combo_format.count())]
+        self.assertEqual(formats, ["ext4", "NTFS", "exFAT", "FAT32"])
+        for nom in formats:
+            self.assertIn(nom, kd.LONGUEUR_NOM_DISQUE)
+        aide = f.lbl_aide_formats.text()
+        self.assertIn("iPhone", aide)
+        self.assertIn("4 Go", aide)
+        f.close()
+
+    def test_option_nom_exfat(self):
+        def sortie(texte):
+            return lambda *a, **k: subprocess.CompletedProcess(a, 0, texte, "")
+        with mock.patch.object(kd.subprocess, "run", sortie("exfatprogs version : 1.2.2")):
+            self.assertEqual(kd.option_nom_exfat(), "-L")
+        with mock.patch.object(kd.subprocess, "run", sortie("mkexfatfs 1.3.0")):
+            self.assertEqual(kd.option_nom_exfat(), "-n")  # ancien exfat-utils
+        with mock.patch.object(kd.subprocess, "run", side_effect=FileNotFoundError):
+            self.assertEqual(kd.option_nom_exfat(), "-L")
+
+    def test_formatage_exfat_commande(self):
+        """La commande envoyée : partition Microsoft, mkfs.exfat avec le nom."""
+        f = kd.KDiskApp()
+        f.combo_disks.clear()
+        f.combo_disks.addItem("/dev/kdA - SAMSUNG 870 EVO [S/N: S6P] - 1T", "/dev/kdA")
+        f.combo_format.setCurrentText("exFAT")
+        commandes = []
+
+        def faux_executer(cmd, **k):
+            commandes.append(cmd)
+            return subprocess.CompletedProcess(cmd, 1, "", "simulé")
+        f.demonter_partitions = lambda d: []
+        with mock.patch.object(kd, "device_contient_systeme", lambda d: False), \
+                mock.patch.object(kd, "option_nom_exfat", lambda: "-L"), \
+                mock.patch.object(kd.shutil, "which", lambda n: "/bin/" + n), \
+                mock.patch.object(kd, "executer_commande", faux_executer), \
+                mock.patch.object(QInputDialog, "getText", return_value=("Photos iPhone", True)), \
+                mock.patch.object(QMessageBox, "question", return_value=QMessageBox.Yes), \
+                mock.patch.object(QMessageBox, "critical"), \
+                mock.patch.object(QMessageBox, "warning"), \
+                mock.patch.object(QMessageBox, "information"):
+            f.lancer_formatage()
+        scripts = [c[c.index("bash") + 2] for c in commandes if "bash" in c]
+        self.assertEqual(len(scripts), 1)
+        self.assertIn('mkpart "KareDiag" ntfs 1MiB', scripts[0])
+        self.assertIn('mkfs.exfat -L Photos_iPho "/dev/$part"', scripts[0])
+        self.assertEqual(commandes[0][-1], "/dev/kdA")
+        f.close()
 
     def sauvetage(self, dossier, nombre, taille):
         source = os.path.join(dossier, "src")
@@ -792,6 +1148,10 @@ class TestZones(unittest.TestCase):
                         open(os.path.join(dest, f"f{i}.jpg"), "rb") as c:
                     self.assertEqual(a.read(), c.read())
             self.assertTrue(f.btn_sauver.isEnabled())
+            with open(os.path.join(dest, "rapport_sauvetage_karediag.txt"), encoding="utf-8") as r:
+                rapport = r.read()
+            self.assertIn("Disque source :", rapport)
+            self.assertIn("/dev/kd-source", rapport)
             f.close()
 
     def test_sauvetage_arret_par_le_bouton(self):

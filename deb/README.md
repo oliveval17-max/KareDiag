@@ -2,7 +2,7 @@
 
 ## Construire
 
-Sur toute distribution Debian/Ubuntu/Mint/Kaisen (aucun outil spécifique :
+Sur toute distribution Debian/Ubuntu/Mint/MX Linux/Zorin OS (aucun outil spécifique :
 
 ```bash
 ./deb/construire_deb.sh
@@ -19,7 +19,7 @@ Le script :
 ## Installer / désinstaller
 
 ```bash
-sudo apt install ./karediag_8.8.9_all.deb
+sudo apt install ./karediag_8.8.10_all.deb
 sudo apt remove karediag
 ```
 

@@ -1,6 +1,6 @@
 # 🩺 KareDiag
 
-**KareDiag V-8.8.9** — Logiciel de maintenance, de diagnostic et de sauvetage de disques pour Linux, en un seul fichier Python (`karediag.py`), interface 100 % française à thème sombre.
+**KareDiag V-8.8.10** — Logiciel de maintenance, de diagnostic et de sauvetage de disques pour Linux, en un seul fichier Python (`karediag.py`), interface 100 % française à thème sombre.
 
 *Conception : oliveval17-max avec Mistral Vibe Code et Claude (Anthropic) — optimisé pour Debian et dérivés 🇫🇷*
 
@@ -28,6 +28,7 @@ KareDiag s'adresse au **grand public amateur** : quelqu'un qui veut tenter de r�
 - Il peut **détruire des données** (clonage, formatage, suppression de partitions). Il refuse d'agir sur le disque du système et sur la clé Live, demande des confirmations claires et prévient si un clonage repris n'a plus la même source ; mais **essayez-le d'abord sur un disque sans importance**.
 - Il s'exécute avec les **droits administrateur** (fenêtre de mot de passe standard de Linux, `pkexec`).
 - Il est fourni **sans aucune garantie**, comme le prévoit la licence GPL.
+- Les tests destructifs en réel ont été faits sur des disques **SATA/USB** ; les **NVMe / M.2** n'ont pas encore été testés en écriture (c'est prévu).
 - Un disque monté via un adaptateur USB n'expose pas toujours son état SMART : la lecture peut alors être « inconnue ».
 
 **Limites techniques connues.**
@@ -48,9 +49,9 @@ Remarques, bugs et idées sont les bienvenus : [ouvrir un ticket](https://github
 | 2 | Sélection cible | 🔒 | Choix du disque ou de la partition à traiter, rafraîchissement automatique |
 | 3 | Récupération de données | à la demande | Fichiers effacés (PhotoRec) et partitions perdues (TestDisk), destination toujours sur un autre disque |
 | 4 | Clonage disques/partitions | à la demande | Disque→disque, disque→image, image→disque, partition→partition (ddrescue), avec **empreinte SHA-256** calculée/vérifiée automatiquement après clonage |
-| 5 | Tests et formatage | 🔒 | Lecture et tests SMART (rapide, étendu, rapports rédigés) + dépannage avancé : réparation (fsck), test de surface, SSD/NVMe, formatage |
+| 5 | Tests et formatage | 🔒 | Lecture et tests SMART (rapide, étendu), « Comprendre ce rapport » (verdict en clair, lexique, copie pour une IA) + dépannage avancé : réparation (fsck), test de surface, SSD/NVMe, formatage |
 | 6 | Parcage des têtes HDD | 🔒 | Lecture de l'état du disque (têtes en vol ou parquées, via `hdparm -C`) et réglage du délai de parcage (jamais / 300 s / 500 s) pour les disques mécaniques |
-| 7 | Partitionnement et formatage | 🔒 | Partitionnement et formatage cible (système de fichiers choisi dans la fenêtre déroulante) |
+| 7 | Partitionnement et formatage | 🔒 | Partitionnement et formatage cible : ext4, NTFS, **exFAT** (iPhone, Mac et Windows) ou FAT32, avec une aide au choix du format |
 | 8 | Tests des périphériques | non | Bus USB, réseau, périphériques d'entrée |
 | 9 | Audit global machine | à la demande | Score de santé /100, recommandations de sécurité, export HTML, historique |
 | 10 | Comparaison de rapports d'audit | non | Évolution avant/après du score et des recommandations entre deux audits |
@@ -92,7 +93,7 @@ Construisez puis installez le paquet (voir [deb/README.md](deb/README.md)) :
 
 ```bash
 ./deb/construire_deb.sh
-sudo apt install ./karediag_8.8.9_all.deb
+sudo apt install ./karediag_8.8.10_all.deb
 ```
 
 Le paquet installe tout au niveau système (`/usr/bin/karediag`, icône et lanceur partagés).
@@ -104,7 +105,7 @@ Debian/Ubuntu/Mint/MX Linux :
 ```bash
 sudo apt install python3 python3-pyqt5 policykit-1 smartmontools \
     gddrescue testdisk hdparm lm-sensors nvme-cli parted util-linux \
-    usbutils pciutils
+    usbutils pciutils dosfstools ntfs-3g exfatprogs
 ```
 
 ### Utiliser KareDiag dans une session Live
@@ -169,6 +170,8 @@ Rechargez KareDiag : la Zone 15 remonte températures, ventilateurs et tensions.
 
 **Je ne retrouve pas mon disque de destination.** En Zones 3 et 17, « Choisir le disque... » affiche les disques utilisables avec leur modèle, leur numéro de série et la place libre ; le disque à sauver n'est jamais proposé. En cas de doute, « Je ne reconnais pas mon disque » le retrouve en vous le faisant débrancher puis rebrancher. Au formatage (Zone 7), donnez un nom facile à reconnaître à chaque disque.
 
+**Que veut dire le verdict de « Comprendre ce rapport » ?** 🔴 : le disque se dégrade (secteurs réalloués, en attente ou illisibles…), sauvez vos données d'abord. 🟠 : un point à surveiller (câble, chaleur, âge). ⚪ : aucun signe d'alerte, ce qui ne garantit **pas** que le disque est sain. « Copier pour une IA » copie le rapport complet, numéro de série masqué, avec une consigne ; une IA peut se tromper, gardez la prudence.
+
 **Puis-je fermer KareDiag pendant un test SMART ?** Oui : le test se déroule dans le disque et continue tout seul. Pour l'arrêter, choisissez le disque en Zone 2 puis « Arrêter le test » en Zone 5. Plusieurs disques peuvent être testés en même temps, chacun a sa ligne en Zone 14.
 
 **Mon GPU NVIDIA n'apparaît pas.** Vérifiez `nvidia-smi` en terminal. Sans pilote NVIDIA installé, la section GPU est absente de la Zone 15 (comportement normal).
@@ -187,9 +190,35 @@ Rechargez KareDiag : la Zone 15 remonte températures, ventilateurs et tensions.
 - [x] **Montage en lecture seule** d'un disque/partition fatigué — réalisé dans la **Zone 17** (sauvetage de documents)
 - [x] Distribuer le `.deb` via les pages GitHub Releases — https://github.com/oliveval17-max/KareDiag/releases
 - [x] Fiabilisation complète (revue de code, protections, reprise de clonage, tests sur disques réels, contrôle de qualité en CI)
+- [ ] **Tests destructifs en réel sur disques NVMe / M.2** (protocole : [TESTS_MANUELS.md](TESTS_MANUELS.md), section E) — à faire
+- [x] Rapport SMART en clair : verdict honnête, lexique, copie pour une IA (8.8.10)
 - [x] Opérations longues (formatage, suppression de partitions, SMART, audit, sauvetage) en **arrière-plan**, en priorité basse pour que le PC reste utilisable
-- [ ] **Découpage** de `karediag.py` en modules, puis passage à **PyQt6** — maintenance à long terme
+- [ ] **8.9 — Découpage** de `karediag.py` en modules **et rangement de l'interface** (voir ci-dessous), testés ensemble
+- [ ] Passage à **PyQt6** — maintenance à long terme
 - [ ] Montage **en lecture seule d'une image disque** (explorer/extraire une image .img sans re-cloner) — en suspens
+
+### Règle des nouvelles fonctions
+
+KareDiag fait déjà beaucoup, surtout pour un débutant. Depuis la 8.8.10, **on n'ajoute plus de fonction par défaut**. Deux portes :
+
+- **Toujours ouverte** : corrections de bugs, sécurité des données, clarté des messages, fiabilité. Corriger un défaut n'est pas « ajouter une fonction ».
+- **Presque fermée** : les nouvelles fonctions. Une idée n'entre que si elle répond **oui aux quatre questions** :
+  1. Sert-elle **la mission** : aider un débutant à mettre ses données à l'abri ?
+  2. Répond-elle à un **besoin constaté** (testeur, cas réel), et pas à un « ce serait bien » ?
+  3. **Aucun outil reconnu** ne le fait-il déjà mieux ? Sinon, on l'indique dans le guide au lieu de le refaire (comme Clonezilla ou Reclaim).
+  4. Vaut-elle **ce qu'elle coûte** en complexité, en tests et en maintenance ?
+
+Exemple : l'aperçu des fichiers récupérés par PhotoRec a été écarté (le but est de sauver, pas de trier).
+
+### Rangement prévu de l'interface (8.9)
+
+On ne supprime rien : on range. Au démarrage, le débutant voit **6 étapes dans l'ordre** au lieu de 18 zones. Trois onglets :
+
+- **« Sauver mes données »** (ouvert au démarrage) : Étape 1 choisir le disque · Étape 2 vérifier sa santé (SMART, « Comprendre ce rapport ») · Étape 3 cloner · Étape 4 récupérer les fichiers effacés (PhotoRec, TestDisk) · Étape 5 copier ses documents · Étape 6 guide et suivi des opérations.
+- **« Préparer un disque »** : formatage, suppression des partitions, parcage des têtes, dépannage avancé. Les opérations qui effacent sont séparées de celles qui sauvent.
+- **« Outils système (avancé) »** : périphériques, audit et comparaison, mises à jour, journal, alertes, capteurs.
+
+L'authentification reste en haut et la conception en bas. Les numéros de zones disparaissent de l'affichage (« Étape N » dans le premier onglet, simples titres ailleurs) ; le guide, ce README et `TESTS_MANUELS.md` seront réécrits avec ce vocabulaire. Si c'est trop lourd, on garde les numéros en interne.
 
 ---
 
@@ -201,4 +230,4 @@ KareDiag est un logiciel libre distribué sous licence **GNU GPL v3 ou ultérieu
 
 ## ✒️ Crédits
 
-KareDiag — **oliveval17-max avec Mistral Vibe Code et Claude (Anthropic)** : KareDiag V-8.8.9 optimisé pour Debian et dérivés 🇫🇷
+KareDiag — **oliveval17-max avec Mistral Vibe Code et Claude (Anthropic)** : KareDiag V-8.8.10 optimisé pour Debian et dérivés 🇫🇷
