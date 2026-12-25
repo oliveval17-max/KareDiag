@@ -619,7 +619,7 @@ class KComprendreSmartWindow(QDialog):
         entete = QLabel(f"{disque} — {modele}")
         entete.setStyleSheet("color: #7f848e;")
         layout.addWidget(entete)
-        self.lbl_verdict = QLabel(titre)
+        self.lbl_verdict = QLabel(titre_verdict_affiche(titre))
         self.lbl_verdict.setStyleSheet(
             f"color: {couleur}; font-size: 20px; font-weight: bold;")
         layout.addWidget(self.lbl_verdict)
@@ -7481,6 +7481,16 @@ VERDICTS_SMART = {
                 "(adaptateur USB, carte mémoire ou disque trop ancien). Cela ne dit rien de "
                 "son état."),
 }
+
+
+def titre_verdict_affiche(titre):
+    """Remplace la pastille emoji par « ● », un caractère présent dans toutes
+    les polices : coloré par la feuille de style, il reste un rond plein
+    (certaines polices dessinent ⚪ comme un simple cercle vide)."""
+    for pastille in ("🔴", "🟠", "⚪"):
+        if titre.startswith(pastille):
+            return "●" + titre[len(pastille):]
+    return titre
 
 
 def nombre_brut(attribut):

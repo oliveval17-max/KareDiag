@@ -214,6 +214,13 @@ class TestComprendreSmart(unittest.TestCase):
         donnees = disque_sata(attribut(193, "Load_Cycle_Count", 15000, valeur=95, seuil=0))
         self.assertEqual(self.verdict(donnees), "blanc")
 
+    def test_pastille_toujours_pleine(self):
+        for verdict in ("rouge", "orange", "blanc"):
+            titre = kd.titre_verdict_affiche(kd.VERDICTS_SMART[verdict][1])
+            self.assertTrue(titre.startswith("● "), titre)
+        inconnu = kd.VERDICTS_SMART["inconnu"][1]
+        self.assertEqual(kd.titre_verdict_affiche(inconnu), inconnu)
+
     def test_cas_rouges(self):
         self.assertEqual(self.verdict(disque_sata(passe=False)), "rouge")
         donnees = disque_sata()
@@ -285,6 +292,7 @@ class TestComprendreSmart(unittest.TestCase):
         self.assertEqual(critique.call_count, 0)
         fenetre = f.fenetre_comprendre
         self.assertIn("Arrêtez", fenetre.lbl_verdict.text())
+        self.assertTrue(fenetre.lbl_verdict.text().startswith("● "))
         with mock.patch.object(QMessageBox, "information"):
             fenetre.copier_pour_ia()
         copie = QApplication.clipboard().text()
