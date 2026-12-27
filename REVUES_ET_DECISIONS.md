@@ -61,7 +61,3 @@ Niveaux de preuve : **reproduit** (constaté en exécutant), **lu** (déduit du 
 | 6. Paquet non signé | Utile, pas urgent | D5 |
 
 État vérifié : 143 tests hors GUI et 51 tests GUI réussis, ruff sans erreur.
-
-## Revue n° 2 : à venir
-
-## Revue n° 3 : à venir
