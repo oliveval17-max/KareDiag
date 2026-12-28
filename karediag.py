@@ -25,15 +25,10 @@ import subprocess
 import json
 import os
 import shlex
-import stat
 import shutil
 import glob
 import getpass
-import hashlib
-import mmap
-import tempfile
 import traceback
-import unicodedata
 import time
 import queue
 from datetime import datetime
@@ -56,11 +51,28 @@ from PyQt5.QtGui import (QColor, QBrush, QIcon, QPixmap, QPainter, QPen,
 if os.geteuid() == 0:
     sys.dont_write_bytecode = True
 try:
+    from kdiag.clonage import (
+        DELAI_ARRET_DDRESCUE_MS, OPTIONS_DDRESCUE_DIRECT, SuiviDdrescue,
+        bilan_clonage, decision_reprise, ecrire_empreinte_clonage,
+        ecriture_directe_possible, empreinte_debut_source,
+        lire_empreinte_clonage, lire_etat_journal_clonage,
+        preparer_journal_clonage, source_modifiee, supprimer_journal_clonage
+    )
     from kdiag.commun import (
         COULEUR_AVERTISSEMENT_JOURNAL, distro_detectee, duree_lisible,
         est_session_live, html_ligne_avertissement, limiter_lignes,
         lire_entier_fichier, lire_texte_fichier, nettoyer_sortie_terminal,
         priorite_basse, taille_humaine
+    )
+    from kdiag.disques import (
+        Reperage, avertissement_usb2, cibles_montables,
+        description_peripherique, disque_parent, disques_branches, fstype_de,
+        identite_affichee, lister_blocs, serie_peripherique, signature_disque
+    )
+    from kdiag.formatage import (
+        AIDE_FORMATS, FORMATS_DISQUE, LONGUEUR_NOM_DISQUE,
+        SCRIPT_EFFACER_SIGNATURES, nettoyer_nom_disque, option_nom_exfat,
+        script_formatage
     )
     from kdiag.securite import (
         demonter_chemin, demonter_destination, destination_occupee,
@@ -2731,191 +2743,6 @@ def couleur_score_audit(score):
 # ============================================================
 # KareDiag - Utilitaires communs (Zones 3 et 4)
 # ============================================================
-def lister_blocs():
-    """Liste les disques et partitions : [{"nom", "type", "taille", "parent", "affichage"}]."""
-    entrees = []
-    try:
-        res = subprocess.run(
-            ["lsblk", "-b", "-o", "NAME,TYPE,SIZE,ROTA,MODEL,SERIAL,MOUNTPOINT,FSTYPE", "--json"],
-            capture_output=True, text=True, check=True
-        )
-        data = json.loads(res.stdout)
-
-        def ajouter(noeud, parent=None):
-            nom_bas = noeud.get("name", "")
-            if not nom_bas:
-                return
-            nom = f"/dev/{nom_bas}"
-            typ = noeud.get("type", "")
-            taille = noeud.get("size")
-            if isinstance(taille, int) and taille > 0:
-                if taille >= 1024 ** 3:
-                    taille_str = f"{taille / 1024**3:.2f} Go"
-                else:
-                    taille_str = f"{max(1, round(taille / 1024**2))} Mo"
-            else:
-                taille_str = "taille inconnue"
-            if typ == "disk":
-                rota = noeud.get("rota")
-                type_disque = "SSD" if rota is False else "HDD" if rota is True else "Type inconnu"
-                modele = (noeud.get("model") or "Modèle inconnu").strip()
-                serial = (noeud.get("serial") or "S/N inconnu").strip()
-                affichage = f"{nom} — {modele} ({type_disque}) [S/N: {serial}] — {taille_str}"
-                entrees.append({"nom": nom, "type": "disk", "taille": taille, "parent": None, "affichage": affichage, "fstype": noeud.get("fstype")})
-            elif typ == "part":
-                point = noeud.get("mountpoint")
-                suffixe = f" (montée : {point})" if point else ""
-                affichage = f"{nom} — partition de {parent}{suffixe} — {taille_str}"
-                entrees.append({"nom": nom, "type": "part", "taille": taille, "parent": parent, "affichage": affichage, "fstype": noeud.get("fstype")})
-            for enfant in noeud.get("children", []) or []:
-                ajouter(enfant, nom if typ == "disk" else parent)
-
-        for disque in data.get("blockdevices", []):
-            ajouter(disque)
-    except Exception:
-        pass
-    return entrees
-
-
-def description_peripherique(chemin, blocs=None):
-    """Nom, modèle, numéro de série et taille : de quoi ne pas confondre
-    deux disques avant une opération destructrice."""
-    blocs = lister_blocs() if blocs is None else blocs
-    par_nom = {b["nom"]: b for b in blocs}
-    bloc = par_nom.get(chemin)
-    if bloc is None:
-        return chemin
-    parent = par_nom.get(bloc.get("parent"))
-    if parent is None:
-        return bloc["affichage"]
-    return f"{bloc['affichage']}\n    sur le disque {parent['affichage']}"
-
-
-def serie_peripherique(chemin, blocs):
-    """Numéro de série d'un disque d'après lister_blocs(), ou None."""
-    for bloc in blocs:
-        if bloc["nom"] == chemin:
-            trouve = re.search(r"\[S/N: ([^\]]*)\]", bloc["affichage"])
-            if trouve and trouve.group(1) not in ("", "S/N inconnu"):
-                return trouve.group(1)
-    return None
-
-
-def identite_affichee(chemin, blocs):
-    """Modèle, numéro de série et taille, sans le nom (sda, sdb...)."""
-    for bloc in blocs:
-        if bloc["nom"] == chemin:
-            return bloc["affichage"].partition(" — ")[2] or None
-    return None
-
-
-def vitesse_usb(chemin_bloc, racine_sys="/sys"):
-    """Vitesse négociée en Mbit/s d'un disque USB (480 = USB 2, 5000 et plus
-    = USB 3), ou None s'il n'est pas en USB."""
-    chemin = os.path.realpath(
-        os.path.join(racine_sys, "class/block", os.path.basename(chemin_bloc)))
-    racine = os.path.realpath(racine_sys)
-    while chemin.startswith(racine + os.sep):
-        # « speed » existe aussi ailleurs : idVendor confirme un appareil USB.
-        if os.path.exists(os.path.join(chemin, "idVendor")):
-            try:
-                with open(os.path.join(chemin, "speed"), encoding="ascii") as f:
-                    return int(float(f.read()))
-            except (OSError, ValueError):
-                return None
-        chemin = os.path.dirname(chemin)
-    return None
-
-
-DEBIT_USB2 = 40 * 1000 * 1000  # octets par seconde, en pratique
-
-
-def avertissement_usb2(chemins, taille):
-    """Texte d'alerte si l'un des disques est limité par une liaison USB 2."""
-    lents = [c for c in chemins if (vitesse_usb(c) or 5000) < 5000]
-    if not lents:
-        return ""
-    texte = (f"⚠ {' et '.join(lents)} : liaison USB 2, copie limitée à environ "
-             "40 Mo/s")
-    if taille:
-        texte += f", soit environ {duree_lisible(taille / DEBIT_USB2)} au total"
-    return texte + (".\nVérifiez le port et le câble : en USB 3, c'est souvent "
-                    "3 à 5 fois plus rapide.")
-
-
-class SuiviDdrescue:
-    """Extrait la progression des 7 lignes que ddrescue réaffiche chaque
-    seconde, pour l'afficher à un endroit fixe au lieu de remplir le journal."""
-
-    MOTIF_ETAT = re.compile(
-        r"^(ipos:|opos:|non-tried:|pct rescued:|time since last|rescued:.*run time:)")
-    MOTIF_PHASE = re.compile(r"^(Copying|Trimming|Scraping|Retrying)\b")
-    CHAMPS = {
-        "copie": r"^rescued:\s*(.+?),", "pourcent": r"pct rescued:\s*([\d.]+)%",
-        "debit": r"current rate:\s*([^,]+)", "moyenne": r"average rate:\s*([^,]+)",
-        "reste": r"remaining time:\s*([^,]+)", "duree": r"run time:\s*([^,]+)",
-        "erreurs": r"read errors:\s*(\d+)", "illisible": r"bad-sector:\s*([^,]+)",
-    }
-
-    def __init__(self):
-        self.valeurs = {}
-        self.phase = None
-        self.fragment = ""
-
-    def recevoir(self, texte):
-        """Absorbe un morceau de sortie ; renvoie les lignes à journaliser."""
-        lignes = re.split(r"[\r\n]", self.fragment + texte)
-        self.fragment = lignes.pop()  # ligne peut-être incomplète
-        return [x for x in map(self.traiter, lignes) if x]
-
-    def terminer(self):
-        ligne, self.fragment = self.fragment, ""
-        reste = self.traiter(ligne)
-        return [reste] if reste else []
-
-    def traiter(self, ligne):
-        ligne = ligne.strip()
-        debut = ligne.find("ddrescue: ")
-        if debut >= 0:  # erreur, même collée au bout d'une ligne d'état
-            return ligne[debut:]
-        if ligne == "Press Ctrl-C to interrupt":
-            return None  # sans objet ici : il y a un bouton « Arrêter »
-        if self.MOTIF_PHASE.match(ligne):
-            if ligne == self.phase:
-                return None
-            self.phase = ligne
-            return ligne
-        if not self.MOTIF_ETAT.match(ligne):
-            return ligne
-        for nom, motif in self.CHAMPS.items():
-            trouve = re.search(motif, ligne)
-            if trouve:
-                self.valeurs[nom] = trouve.group(1).strip()
-        return None
-
-    def pourcent(self):
-        try:
-            return float(self.valeurs["pourcent"])
-        except (KeyError, ValueError):
-            return 0.0
-
-    def resume(self):
-        def v(nom):
-            valeur = self.valeurs.get(nom, "n/a")
-            valeur = re.sub(r"\b([kMGT]?)B\b", r"\1o", valeur)
-            return "?" if valeur == "n/a" else valeur
-        return (f"Copié : {v('copie')} ({v('pourcent')} %)   —   Débit : {v('debit')} "
-                f"(moyenne {v('moyenne')})\nÉcoulé : {v('duree')}   —   Reste : {v('reste')}   —   "
-                f"Erreurs de lecture : {v('erreurs')}   —   Illisible : {v('illisible')}")
-
-
-def disque_parent(chemin_bloc):
-    try:
-        res = subprocess.run(["lsblk", "-rno", "PKNAME", chemin_bloc], capture_output=True, text=True)
-        nom = res.stdout.strip().splitlines()[0].strip() if res.stdout.strip() else ""
-        return f"/dev/{nom}" if nom else None
-    except Exception:
-        return None
 
 
 # ============================================================
@@ -2924,366 +2751,6 @@ def disque_parent(chemin_bloc):
 # le MÊME journal (« mapfile »). Le nom du journal est donc déterminé par
 # la source et la destination, et non plus par l'heure de lancement.
 # ============================================================
-# Délai laissé à ddrescue pour vider son cache disque et enregistrer son
-# journal après SIGTERM, avant l'arrêt forcé. Sur un disque USB lent, cette
-# étape dure couramment 20 s : un délai trop court fait perdre la progression
-# depuis le dernier enregistrement du journal.
-DELAI_ARRET_DDRESCUE_MS = 60000
-
-
-DOSSIER_CLONAGES = os.path.join(HISTORY_DIR, "clonages")
-
-
-def identite_depuis_lsblk(chemin, sortie):
-    """Identité d'un périphérique d'après « lsblk -dnr -o SERIAL,WWN,SIZE,MODEL ».
-
-    Avec un numéro de série ou un WWN, l'identité ne dépend PAS du nom
-    (/dev/sda ou /dev/sdb change d'un branchement à l'autre) : un clonage
-    interrompu est retrouvé quel que soit le nom reçu au rebranchement. Sans
-    numéro de série (clés bon marché), le nom entre dans l'identité : deux
-    clés identiques ne doivent pas être confondues.
-
-    En mode « brut », un champ vide est une chaîne vide entre deux espaces :
-    on découpe donc sur l'espace simple, sans retirer les espaces du début."""
-    lignes = sortie.strip("\n").splitlines()
-    ligne = lignes[0] if lignes else ""
-    champs = ligne.split(" ")
-    if len(champs) >= 4 and (champs[0] or champs[1]):
-        return "bloc:" + ligne
-    return f"bloc-sans-serie:{chemin}:{ligne}"
-
-
-def identite_peripherique(chemin):
-    try:
-        res = subprocess.run(
-            ["lsblk", "-dnr", "-o", "SERIAL,WWN,SIZE,MODEL", chemin],
-            capture_output=True, text=True, timeout=15)
-        return identite_depuis_lsblk(chemin, res.stdout)
-    except Exception:
-        return "inconnue"
-
-
-def identite_source_clonage(src):
-    """Texte qui identifie la source : un autre disque, ou une image modifiée,
-    ne doit jamais reprendre le journal d'un clonage précédent."""
-    try:
-        if os.path.isfile(src):
-            st = os.stat(src)
-            return f"fichier:{st.st_size}:{st.st_mtime_ns}"
-    except OSError:
-        return "inconnue"
-    return identite_peripherique(src)
-
-
-def identite_destination_clonage(dst):
-    """Identité de la destination : un disque (par son numéro de série) ou le
-    chemin d'une image (dont la taille change pendant l'écriture)."""
-    try:
-        if stat.S_ISBLK(os.stat(dst).st_mode):
-            return identite_peripherique(dst)
-    except OSError:
-        pass
-    return "fichier:" + os.path.abspath(dst)
-
-
-def cle_clonage(identite_src, identite_dst, taille_src):
-    """Clé courte et stable d'un clonage (identités de source et de
-    destination, taille de la source)."""
-    brut = "\0".join([str(identite_src), str(identite_dst), str(taille_src)])
-    return hashlib.sha256(brut.encode("utf-8", "replace")).hexdigest()[:16]
-
-
-# Empreinte du début de la source : si elle a changé entre l'interruption et
-# la reprise (disque reformaté, modifié), reprendre mélangerait deux contenus.
-TAILLE_EMPREINTE_SOURCE = 1024 * 1024
-
-
-def empreinte_debut_source(src):
-    """SHA-256 du premier Mo de la source (None si illisible)."""
-    try:
-        with open(src, "rb") as f:
-            return hashlib.sha256(f.read(TAILLE_EMPREINTE_SOURCE)).hexdigest()
-    except OSError:
-        return None
-
-
-def source_modifiee(enregistree, actuelle):
-    """Vrai seulement si les deux empreintes existent et diffèrent."""
-    return bool(enregistree and actuelle and enregistree != actuelle)
-
-
-def chemin_empreinte(journal):
-    return journal + ".empreinte"
-
-
-def lire_empreinte_clonage(journal):
-    try:
-        with en_tant_qu_utilisateur_original():
-            with open(chemin_empreinte(journal), "r", encoding="ascii") as f:
-                texte = f.read().strip()
-        return texte if re.fullmatch(r"[0-9a-f]{64}", texte) else None
-    except (OSError, UnicodeDecodeError):
-        return None
-
-
-def ecrire_empreinte_clonage(journal, empreinte):
-    """Enregistre l'empreinte à côté du journal ; renvoie une erreur ou None."""
-    if not empreinte:
-        return None
-    try:
-        with en_tant_qu_utilisateur_original():
-            with open(chemin_empreinte(journal), "w", encoding="ascii") as f:
-                f.write(empreinte + "\n")
-    except OSError as e:
-        return str(e)
-    return None
-
-
-def analyser_journal_ddrescue(texte):
-    """Résume un journal ddrescue : {"recupere", "total", "restant"} en octets.
-
-    « restant » compte ce que ddrescue n'a pas fini d'essayer ; les zones
-    déclarées illisibles (« - ») n'en font pas partie.
-
-    Format : commentaires « # », puis une ligne d'état courant, puis des
-    lignes « position taille statut » (statut « + » = récupéré). Renvoie
-    None si le journal est vide ou illisible.
-    """
-    lignes = [l.strip() for l in texte.splitlines()
-              if l.strip() and not l.lstrip().startswith("#")]
-    recupere = total = restant = 0
-    for ligne in lignes[1:]:  # la 1re ligne est l'état courant
-        champs = ligne.split()
-        if len(champs) < 3 or len(champs[2]) != 1 or champs[2] not in "?*/-+":
-            continue
-        try:
-            taille = int(champs[1], 0)
-        except ValueError:
-            continue
-        total += taille
-        if champs[2] == "+":
-            recupere += taille
-        elif champs[2] != "-":
-            restant += taille
-    if total <= 0:
-        return None
-    return {"recupere": recupere, "total": total, "restant": restant}
-
-
-def bilan_clonage(etat):
-    """Verdict d'un clonage que ddrescue a mené à son terme (fonction pure).
-
-    ddrescue renvoie le code 0 même quand des zones sont restées illisibles :
-    seul son journal dit si la copie est complète. Renvoie None si elle l'est,
-    sinon l'avertissement à afficher.
-    """
-    conseil = ("Gardez le disque d'origine : ne l'effacez pas, ne le jetez pas, "
-               "et évitez de vous en servir.")
-    if etat is None:
-        return ("Le journal de ddrescue est illisible : KareDiag ne peut pas "
-                "confirmer que la copie est complète.\n\n" + conseil)
-    perdu = etat["total"] - etat["recupere"]
-    if perdu <= 0:
-        return None
-    # Arrondi vers le bas : une copie incomplète n'est jamais « 100 % ».
-    pourcent = etat["recupere"] * 10000 // etat["total"] / 100
-    return (f"{taille_humaine(perdu)} n'ont pas pu être lus sur "
-            f"{taille_humaine(etat['total'])} ({pourcent:.2f} % récupérés).\n"
-            "Des fichiers de la copie peuvent être abîmés ou manquants.\n\n"
-            + conseil)
-
-
-def decision_reprise(etat, image_existe, destination_fichier):
-    """Que faire d'un journal trouvé ? (fonction pure)
-
-    "neuf"             : pas de journal exploitable, clonage normal
-    "reprise_possible" : clonage interrompu, on peut le reprendre
-    "incomplet"        : clonage allé au bout, il ne manque que des zones
-                         illisibles : reprendre ne relirait rien
-    "termine"          : le clonage précédent était complet : on repart à neuf
-    "journal_orphelin" : le journal existe mais l'image a disparu : inutilisable
-                         (ddrescue croirait les données déjà copiées)
-    """
-    if etat is None:
-        return "neuf"
-    if destination_fichier and not image_existe:
-        return "journal_orphelin"
-    if etat["recupere"] >= etat["total"]:
-        return "termine"
-    if etat.get("restant") == 0:
-        return "incomplet"
-    return "reprise_possible"
-
-
-def preparer_journal_clonage(src, dst, taille_src):
-    """Prépare ~/.karediag/clonages et renvoie (chemin_journal, erreur).
-
-    Tout se fait sous l'identité de l'utilisateur ; un dossier ou un journal
-    qui serait un lien symbolique est refusé (ddrescue, lui, écrit en root).
-    """
-    journal = os.path.join(
-        DOSSIER_CLONAGES,
-        "ddrescue_" + cle_clonage(identite_source_clonage(src),
-                                  identite_destination_clonage(dst),
-                                  taille_src) + ".log")
-    try:
-        rendre_dossier_historique_a_utilisateur()
-        with en_tant_qu_utilisateur_original():
-            os.makedirs(DOSSIER_CLONAGES, exist_ok=True)
-            if os.path.islink(DOSSIER_CLONAGES) or not os.path.isdir(DOSSIER_CLONAGES):
-                return None, f"{DOSSIER_CLONAGES} n'est pas un dossier ordinaire."
-            if os.path.islink(journal):
-                os.remove(journal)  # supprime le lien lui-même, jamais sa cible
-    except OSError as e:
-        return None, str(e)
-    return journal, None
-
-
-def lire_etat_journal_clonage(journal):
-    """Analyse un journal existant (None s'il est absent ou illisible)."""
-    try:
-        with en_tant_qu_utilisateur_original():
-            with open(journal, "r", encoding="utf-8", errors="replace") as f:
-                return analyser_journal_ddrescue(f.read())
-    except OSError:
-        return None
-
-
-def supprimer_journal_clonage(journal):
-    """Supprime un journal ; renvoie un message d'erreur ou None."""
-    for fichier in (journal, chemin_empreinte(journal)):
-        try:
-            with en_tant_qu_utilisateur_original():
-                os.remove(fichier)
-        except FileNotFoundError:
-            pass
-        except OSError as e:
-            return str(e)
-    return None
-
-
-# Écriture directe (O_DIRECT) : sans elle, ddrescue remplit la mémoire vive
-# de données en attente d'écriture, et tout le PC (souris et clavier compris)
-# se bloque le temps que le disque lent les absorbe. Les écritures directes
-# n'étant pas regroupées par le noyau, on copie par blocs de 256 Kio
-# (512 secteurs) au lieu de 64.
-OPTIONS_DDRESCUE_DIRECT = ["--odirect", "--cluster-size=512"]
-
-
-def ecriture_directe_possible(destination, est_fichier):
-    """La destination accepte-t-elle des écritures directes de 512 octets
-    (taille de secteur de ddrescue) ? Refusé par certains systèmes de
-    fichiers et par les disques à secteurs logiques de 4096 octets."""
-    if not est_fichier:
-        nom = os.path.basename(os.path.realpath(destination))
-        base = os.path.join("/sys/class/block", nom)
-        for chemin in (os.path.join(base, "queue/logical_block_size"),
-                       os.path.join(os.path.dirname(os.path.realpath(base)),
-                                    "queue/logical_block_size")):
-            try:
-                with open(chemin, encoding="ascii") as f:
-                    return int(f.read()) == 512
-            except (OSError, ValueError):
-                continue
-        return False
-    essai = None
-    try:
-        fd, essai = tempfile.mkstemp(prefix=".karediag_essai_",
-                                     dir=os.path.dirname(destination) or ".")
-        os.close(fd)
-        fd = os.open(essai, os.O_WRONLY | os.O_DIRECT)
-        try:
-            with mmap.mmap(-1, mmap.PAGESIZE) as tampon:
-                with memoryview(tampon) as vue, vue[:512] as secteur:
-                    return os.write(fd, secteur) == 512
-        finally:
-            os.close(fd)
-    except OSError:
-        return False
-    finally:
-        if essai:
-            with contextlib.suppress(OSError):
-                os.remove(essai)
-
-
-# Effacement des signatures d'un disque : d'abord celles des partitions
-# (tant que leurs fichiers /dev/xxxN existent encore), puis celles du disque
-# lui-même (table de partitions). Le code de retour est 0 seulement si
-# TOUS les effacements ont réussi ; partprobe (relecture de la table) ne
-# masque plus un échec de wipefs. Le disque est passé en argument ($1) :
-# aucune citation de chemin à construire.
-SCRIPT_EFFACER_SIGNATURES = r'''
-D="$1"
-rc=0
-for p in "$D"?*; do
-    [ -b "$p" ] || continue
-    wipefs -a "$p" || rc=1
-done
-wipefs -a "$D" || rc=1
-partprobe "$D" 2>/dev/null || true
-exit $rc
-'''
-
-
-LONGUEUR_NOM_DISQUE = {"ext4": 16, "NTFS": 32, "exFAT": 11, "FAT32": 11}
-FORMATS_DISQUE = ["ext4", "NTFS", "exFAT", "FAT32"]
-AIDE_FORMATS = ("Quel format ? <b>exFAT</b> : iPhone, Mac et Windows (le plus polyvalent) · "
-                "<b>NTFS</b> : Windows · <b>ext4</b> : Linux · <b>FAT32</b> : vieux appareils "
-                "(fichiers de 4 Go maximum, trop peu pour une vidéo).")
-
-
-def option_nom_exfat():
-    """Option du nom de disque de mkfs.exfat : « -L » pour exfatprogs (actuel),
-    « -n » pour l'ancien exfat-utils."""
-    try:
-        res = subprocess.run(["mkfs.exfat", "-V"], capture_output=True, text=True, timeout=10)
-    except (OSError, subprocess.SubprocessError):
-        return "-L"
-    return "-L" if "exfatprogs" in (res.stdout + res.stderr) else "-n"
-
-
-def nettoyer_nom_disque(nom, format_choisi):
-    """Nom accepté par le format choisi : lettres sans accent, chiffres,
-    « _ » et « - ». Ne peut donc pas être interprété par le shell."""
-    nom = unicodedata.normalize("NFKD", nom).encode("ascii", "ignore").decode()
-    nom = re.sub(r"[^A-Za-z0-9_-]+", "_", nom.strip()).lstrip("-_")
-    if format_choisi == "FAT32":
-        nom = nom.upper()
-    return nom[:LONGUEUR_NOM_DISQUE[format_choisi]].rstrip("-_") or "KAREDIAG"
-
-
-def script_formatage(type_partition, commande_mkfs):
-    """Script bash de formatage complet. Le disque est passé en argument ($1) :
-    aucune citation de chemin à construire. type_partition et commande_mkfs
-    viennent de la table des formats (constantes), jamais de la saisie."""
-    return f"""set -e
-DISQUE="$1"
-for p in "$DISQUE"?*; do
-    [ -b "$p" ] || continue
-    wipefs -a "$p" || true
-done
-wipefs -a "$DISQUE"
-partprobe "$DISQUE"
-udevadm settle
-parted -s "$DISQUE" mklabel gpt
-parted -s "$DISQUE" mkpart "KareDiag" {type_partition} 1MiB 100%
-udevadm settle
-partprobe "$DISQUE"
-part=""
-essai=0
-while [ $essai -lt 20 ]; do
-    part=$(lsblk -rno NAME "$DISQUE" | sed -n '2p' || true)
-    if [ -n "$part" ]; then
-        break
-    fi
-    sleep 0.5
-    essai=$((essai + 1))
-done
-[ -n "$part" ] || exit 3
-{commande_mkfs}
-sync
-udevadm settle
-"""
 
 
 TAILLE_BLOC_COPIE = 4 * 1024 * 1024
@@ -3401,21 +2868,6 @@ def options_montage_lecture_seule(fstype):
     if fstype == "xfs":
         return "ro,norecovery"
     return "ro"
-
-
-def fstype_de(chemin_bloc):
-    """Type de système de fichiers d'un périphérique (ou None)."""
-    try:
-        res = subprocess.run(
-            ["lsblk", "-rno", "FSTYPE", chemin_bloc],
-            capture_output=True, text=True, timeout=15
-        )
-        for ligne in res.stdout.splitlines():
-            if ligne.strip():
-                return ligne.strip()
-    except Exception:
-        pass
-    return None
 
 
 def normaliser_extensions(texte):
@@ -3617,34 +3069,6 @@ def copier_fichiers(copies, doit_arreter, avancement, log_fn):
         avancement[0] = i
         avancement[1] = octets_ok
     return copies_ok, octets_ok, erreurs, a_rendre
-
-
-# Contenus d'un disque entier qui ne sont PAS un système de fichiers
-# montable : volumes chiffrés, grappes RAID/LVM, swap, ZFS...
-FSTYPES_NON_MONTABLES = {
-    "crypto_luks", "lvm2_member", "lvm1_member", "linux_raid_member",
-    "isw_raid_member", "ddf_raid_member", "swap", "zfs_member", "bcache",
-}
-
-
-def cibles_montables(blocs):
-    """Filtre pour la Zone 17 : les cibles montables uniquement.
-
-    On garde les partitions (le système de fichiers y vit) et les disques
-    entiers portant DIRECTEMENT un système de fichiers (clés USB sans
-    table de partitions). Un disque à table de partitions classique
-    (ex. /dev/sda) n'est PAS montable → exclu pour éviter l'erreur
-    « superbloc erroné ». Un disque entier chiffré ou membre d'une grappe
-    (LUKS, LVM, RAID...) est aussi exclu : le monter échouerait.
-    """
-    cibles = []
-    for b in blocs:
-        if b.get("type") == "part":
-            cibles.append(b)
-        elif b.get("type") == "disk" and b.get("fstype"):
-            if b["fstype"].lower() not in FSTYPES_NON_MONTABLES:
-                cibles.append(b)
-    return cibles
 
 
 # ============================================================
@@ -5297,21 +4721,6 @@ def creer_dossier_destination(chemin):
     rendre_proprietaire(chemin)
 
 
-def disques_branches(racine="/sys/block"):
-    """Noms des disques présents (lecture de /sys : aucun accès disque)."""
-    presents = set()
-    for nom in os.listdir(racine):
-        if nom.startswith(("loop", "ram", "zram", "dm-", "md", "sr", "fd")):
-            continue
-        try:
-            with open(os.path.join(racine, nom, "size"), encoding="ascii") as f:
-                if int(f.read()) > 0:  # 0 = lecteur de cartes vide
-                    presents.add("/dev/" + nom)
-        except (OSError, ValueError):
-            continue
-    return presents
-
-
 def demonter_orphelins(fichier="/proc/mounts"):
     """Retire de /media les montages d'un disque débranché : sinon l'ancien
     dossier, mort, resterait à côté du nouveau."""
@@ -5328,65 +4737,6 @@ def demonter_orphelins(fichier="/proc/mounts"):
                 and not os.path.exists(champs[0])):
             point = champs[1].replace("\\040", " ")
             subprocess.run(["umount", "-l", point], capture_output=True, text=True)
-
-
-def signature_disque(disque, racine="/sys/block"):
-    """Identifiant propre à CE branchement du disque (None s'il est absent).
-    Change dès qu'il est débranché, même s'il revient sous le même nom, et
-    ne dépend pas d'un numéro de série, que certains adaptateurs n'ont pas."""
-    dossier = os.path.join(racine, os.path.basename(disque))
-    try:
-        with open(os.path.join(dossier, "diskseq"), encoding="ascii") as f:
-            return f.read().strip()
-    except OSError:
-        pass
-    try:  # noyau antérieur à 5.15
-        return str(os.stat(dossier).st_ino)
-    except OSError:
-        return None
-
-
-class Reperage:
-    """Retrouve un disque parce que l'utilisateur le débranche puis le
-    rebranche. Logique seule, sans interface."""
-
-    def __init__(self, presents, disques_interdits):
-        self.avant = set(presents)
-        self.interdits = set(disques_interdits)
-        self.etape = "debrancher"
-        self.trouve = None
-        self.parti = None
-        self.source_debranchee = False
-
-    def observer(self, presents):
-        presents = set(presents)
-        partis = self.avant - presents
-        nouveaux = presents - self.avant
-        if len(partis) == 1:
-            # Noté même si un autre disque apparaît au même instant : son
-            # identité sera comparée à celle du disque trouvé.
-            self.parti = next(iter(partis))
-        if partis & self.interdits:
-            self.etape = "erreur_source"
-            self.source_debranchee = True
-        elif self.etape == "erreur_source":
-            # Disque à sauver rebranché (éventuellement sous un autre nom) :
-            # la liste n'est plus fiable, on demande de recommencer.
-            self.etape = "recommencer"
-        elif self.etape in ("trouve", "recommencer"):
-            pass
-        elif len(partis) > 1:
-            self.etape = "plusieurs"
-        elif self.etape == "plusieurs":
-            self.etape = "recommencer"
-        elif len(nouveaux) == 1:
-            # Rebranché, ou branché pour la première fois.
-            self.trouve = nouveaux.pop()
-            self.etape = "trouve"
-        elif partis:
-            self.etape = "rebrancher"
-            self.avant = presents
-        return self.etape
 
 
 STYLE_DIALOGUE = """

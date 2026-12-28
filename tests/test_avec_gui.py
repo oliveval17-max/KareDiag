@@ -34,7 +34,7 @@ except ImportError:
 import karediag as kd  # noqa: E402
 
 import kdiag  # noqa: E402
-from kdiag import securite  # noqa: E402
+from kdiag import disques, securite  # noqa: E402
 
 MODULES = [kd] + [importlib.import_module("kdiag." + m.name)
                   for m in pkgutil.iter_modules(kdiag.__path__)]
@@ -704,7 +704,7 @@ class TestZones(unittest.TestCase):
                     for fichier, texte in (("speed", vitesse), ("idVendor", "0bda")):
                         with open(os.path.join(appareil, fichier), "w") as h:
                             h.write(texte + "\n")
-            self.assertEqual([kd.vitesse_usb("/dev/" + n, d) for n in ("lent", "rapide", "sata")],
+            self.assertEqual([disques.vitesse_usb("/dev/" + n, d) for n in ("lent", "rapide", "sata")],
                              [480, 5000, None])
         with simuler("vitesse_usb", {"/dev/a": 5000, "/dev/b": 480}.get):
             texte = kd.avertissement_usb2(["/dev/a", "/dev/b"], 10 ** 12)
