@@ -23,7 +23,7 @@ jobs:
 
       - name: Compilation des sources
         run: |
-          python3 -m py_compile karediag.py deb/generer_icone.py
+          python3 -m py_compile karediag.py kdiag/*.py deb/generer_icone.py
 
       - name: Tests hors interface (fonctions pures)
         run: |

@@ -7,18 +7,21 @@ module par AST, car karediag.py importe PyQt5 en tête).
 
 import ast
 import errno
+import glob
 import json
 import os
 import pwd
 import py_compile
 import re
 import subprocess
+import sys
 import tempfile
 import time
 import unittest
 
 RACINE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 MODULE = os.path.join(RACINE, "karediag.py")
+MODULES = [MODULE] + sorted(glob.glob(os.path.join(RACINE, "kdiag", "*.py")))
 
 
 def symbole(arbre, nom):
@@ -36,8 +39,10 @@ class EnvironnementKareDiag:
     """Charge les fonctions pures du module sans PyQt5."""
 
     def __init__(self):
-        with open(MODULE, encoding="utf-8") as f:
-            self.arbre = ast.parse(f.read())
+        self.arbre = ast.Module(body=[], type_ignores=[])
+        for chemin in MODULES:
+            with open(chemin, encoding="utf-8") as f:
+                self.arbre.body += ast.parse(f.read()).body
         self.env = {"os": os, "re": re, "subprocess": subprocess}
 
     def charger(self, nom):
@@ -63,7 +68,28 @@ def methode_de_classe(env_kd, classe, nom):
 
 class TestCompilation(unittest.TestCase):
     def test_compile_karediag(self):
-        py_compile.compile(MODULE, doraise=True)
+        for chemin in MODULES:
+            py_compile.compile(chemin, doraise=True)
+
+    def test_aucun_nom_defini_dans_deux_modules(self):
+        """Une copie oubliée dans karediag.py masquerait celle du module."""
+        vus = {}
+        for chemin in MODULES:
+            with open(chemin, encoding="utf-8") as f:
+                for noeud in ast.parse(f.read()).body:
+                    noms = [noeud.name] if hasattr(noeud, "name") else [
+                        c.id for c in getattr(noeud, "targets", [])
+                        if isinstance(c, ast.Name)]
+                    for nom in noms:
+                        self.assertEqual(vus.setdefault(nom, chemin), chemin, nom)
+
+    def test_module_de_securite_sans_interface(self):
+        """Il doit s'importer sans PyQt5, et ne rien demander à karediag.py."""
+        code = ("import sys; sys.modules['PyQt5'] = None; "
+                "import kdiag.securite; assert 'karediag' not in sys.modules")
+        r = subprocess.run([sys.executable, "-B", "-c", code], cwd=RACINE,
+                           capture_output=True, text=True)
+        self.assertEqual(r.returncode, 0, r.stderr)
 
     def test_compile_generer_icone(self):
         py_compile.compile(

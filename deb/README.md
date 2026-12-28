@@ -31,7 +31,8 @@ son icône ; `karediag` est également disponible en ligne de commande.
 | Fichier | Rôle |
 |---|---|
 | `/usr/bin/karediag` | Commande de lancement |
-| `/usr/share/karediag/karediag.py` | Application (fichier unique) |
+| `/usr/share/karediag/karediag.py` | Application |
+| `/usr/share/karediag/kdiag/` | Modules de l'application |
 | `/usr/share/applications/karediag.desktop` | Entrée de menu système |
 | `/usr/share/icons/hicolor/*/apps/karediag.png` | Icônes 128/64/48 |
 | `/usr/share/doc/karediag/` | README et copyright |

@@ -32,6 +32,8 @@ mkdir -p "$CONSTRUIRE/DEBIAN" \
 
 install -m 644 karediag.py \
     "$CONSTRUIRE/usr/share/karediag/karediag.py"
+install -d -m 755 "$CONSTRUIRE/usr/share/karediag/kdiag"
+install -m 644 kdiag/*.py "$CONSTRUIRE/usr/share/karediag/kdiag/"
 install -m 755 deb/lanceur.sh "$CONSTRUIRE/usr/bin/karediag"
 install -m 644 deb/karediag.desktop \
     "$CONSTRUIRE/usr/share/applications/karediag.desktop"

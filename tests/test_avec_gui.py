@@ -6,6 +6,7 @@ silence mesuré est la durée pendant laquelle la fenêtre était figée.
 Lancés par la CI ; à la main : python3 tests/test_avec_gui.py
 """
 
+import contextlib
 import json
 import os
 import subprocess
@@ -28,6 +29,26 @@ except ImportError:
     sys.exit(f"PyQt5 absent de {sys.executable} : AUCUN test d'interface exécuté.")
 
 import karediag as kd  # noqa: E402
+
+from kdiag import securite  # noqa: E402
+
+MODULES = (kd, securite)
+
+
+@contextlib.contextmanager
+def simuler(nom, valeur=mock.DEFAULT, **options):
+    """Remplace une fonction de KareDiag dans TOUS ses modules : ne la
+    remplacer que dans karediag.py laisserait les autres appeler la vraie."""
+    if valeur is mock.DEFAULT:
+        valeur = mock.MagicMock(**options)
+    cibles = [m for m in MODULES if hasattr(m, nom)]
+    if not cibles:
+        raise AttributeError(nom)
+    with contextlib.ExitStack() as pile:
+        for module in cibles:
+            pile.enter_context(mock.patch.object(module, nom, valeur))
+        yield valeur
+
 
 app = QApplication.instance() or QApplication([])
 GEL_MAX = 0.4
@@ -334,7 +355,7 @@ class TestBilanPhotoRec(unittest.TestCase):
                 return 0
 
             with mock.patch.object(QMessageBox, "exec_", exec_boite), \
-                    mock.patch.object(kd, "rendre_proprietaire"):
+                    simuler("rendre_proprietaire"):
                 f.operation_terminee("PhotoRec", 0, QProcess.NormalExit)
                 f.arret_demande = True
                 f.operation_terminee("PhotoRec", 0, QProcess.CrashExit)
@@ -351,9 +372,9 @@ class TestBilanPhotoRec(unittest.TestCase):
     def test_ouvrir_dossier_jamais_en_root(self):
         lances = []
         with mock.patch.object(kd.shutil, "which", lambda n: "/bin/" + n), \
-                mock.patch.object(kd, "est_root", lambda: True), \
-                mock.patch.object(kd, "uid_proprietaire_original", lambda: (1000, 1000)), \
-                mock.patch.object(kd, "nom_utilisateur_original", lambda: "olivier"), \
+                simuler("est_root", lambda: True), \
+                simuler("uid_proprietaire_original", lambda: (1000, 1000)), \
+                simuler("nom_utilisateur_original", lambda: "olivier"), \
                 mock.patch.object(kd.pwd, "getpwuid",
                                   lambda u: mock.Mock(pw_dir="/home/olivier")), \
                 mock.patch.object(kd.subprocess, "Popen",
@@ -362,8 +383,8 @@ class TestBilanPhotoRec(unittest.TestCase):
             self.assertEqual(lances[0][:4], ["runuser", "-u", "olivier", "--"])
             self.assertEqual(lances[0][-2:], ["xdg-open", "/media/x/Recup"])
             self.assertIn("XDG_RUNTIME_DIR=/run/user/1000", lances[0])
-        with mock.patch.object(kd, "est_root", lambda: True), \
-                mock.patch.object(kd, "uid_proprietaire_original", lambda: None):
+        with simuler("est_root", lambda: True), \
+                simuler("uid_proprietaire_original", lambda: None):
             self.assertFalse(kd.ouvrir_dossier_utilisateur("/x"))
 
 
@@ -423,7 +444,7 @@ class TestZones(unittest.TestCase):
             return vrai_run(["true"], **kw)
 
         with mock.patch.object(kd.subprocess, "run", faux_run), \
-                mock.patch.object(kd, "device_contient_systeme", lambda d: False), \
+                simuler("device_contient_systeme", lambda d: False), \
                 mock.patch.object(kd.shutil, "which", lambda n: "/bin/" + n), \
                 mock.patch.object(QMessageBox, "question", return_value=QMessageBox.Yes), \
                 mock.patch.object(QMessageBox, "information") as info, \
@@ -473,7 +494,7 @@ class TestZones(unittest.TestCase):
             return f.lbl_tests_smart.text().split("<br>")
 
         with mock.patch.object(kd.subprocess, "run", faux_run), \
-                mock.patch.object(kd, "est_root", lambda: True), \
+                simuler("est_root", lambda: True), \
                 mock.patch.object(kd.shutil, "which", lambda n: "/bin/" + n), \
                 mock.patch.object(QMessageBox, "question", return_value=QMessageBox.Yes), \
                 mock.patch.object(QMessageBox, "information"), \
@@ -540,7 +561,7 @@ class TestZones(unittest.TestCase):
         f.combo_disks.clear()
         f.combo_disks.addItem("/dev/kdA - TOSHIBA HDWD110 (HDD SATA) [S/N: X123] - 1T", "/dev/kdA")
         with mock.patch.object(kd.subprocess, "run", faux_run), \
-                mock.patch.object(kd, "est_root", lambda: True), \
+                simuler("est_root", lambda: True), \
                 mock.patch.object(kd.shutil, "which", lambda n: "/bin/" + n), \
                 mock.patch.object(QMessageBox, "question", return_value=QMessageBox.Yes) as question, \
                 mock.patch.object(QMessageBox, "information"), \
@@ -556,7 +577,7 @@ class TestZones(unittest.TestCase):
             f.executer_action_smart("extended")
             commandes.clear()
             question.return_value = QMessageBox.No
-            with mock.patch.object(kd, "device_contient_systeme", lambda d: False):
+            with simuler("device_contient_systeme", lambda d: False):
                 f.lancer_formatage()
             self.assertIn("Un test SMART est en cours", question.call_args[0][2])
             # « Non » ne touche à rien (lsblk ne fait que lire).
@@ -599,8 +620,8 @@ class TestZones(unittest.TestCase):
         f = kd.KDiskApp()
         f.combo_disks.clear()
         f.combo_disks.addItem("x", "/dev/kdA")
-        with mock.patch.object(kd, "lister_blocs", lambda: blocs), \
-                mock.patch.object(kd, "device_contient_systeme", lambda d: False), \
+        with simuler("lister_blocs", lambda: blocs), \
+                simuler("device_contient_systeme", lambda d: False), \
                 mock.patch.object(kd.shutil, "which", lambda n: "/bin/" + n), \
                 mock.patch.object(QMessageBox, "question", return_value=QMessageBox.No) as q:
             f.lancer_formatage()
@@ -680,7 +701,7 @@ class TestZones(unittest.TestCase):
                             h.write(texte + "\n")
             self.assertEqual([kd.vitesse_usb("/dev/" + n, d) for n in ("lent", "rapide", "sata")],
                              [480, 5000, None])
-        with mock.patch.object(kd, "vitesse_usb", {"/dev/a": 5000, "/dev/b": 480}.get):
+        with simuler("vitesse_usb", {"/dev/a": 5000, "/dev/b": 480}.get):
             texte = kd.avertissement_usb2(["/dev/a", "/dev/b"], 10 ** 12)
             self.assertIn("/dev/b : liaison USB 2", texte)
             self.assertIn("6 h 56 min", texte)
@@ -779,9 +800,9 @@ class TestZones(unittest.TestCase):
         self.assertFalse(kd.destinations_depuis_lsblk(concert, set())[0].get("cle_live"))
         for x in d:
             x.update(libre=None, lecture_seule=False)
-        with mock.patch.object(kd, "lister_destinations", lambda exclus: d), \
-                mock.patch.object(kd, "disques_sous_jacents", lambda c: {"/dev/sda"}), \
-                mock.patch.object(kd, "signature_disque", lambda n: "1"):
+        with simuler("lister_destinations", lambda exclus: d), \
+                simuler("disques_sous_jacents", lambda c: {"/dev/sda"}), \
+                simuler("signature_disque", lambda n: "1"):
             f = kd.FenetreDestination(None, "/dev/sda1", "Sauvetage")
             f.show()
             app.processEvents()
@@ -820,13 +841,13 @@ class TestZones(unittest.TestCase):
                 etat["disques"] = apres
                 return QDialog.Accepted if self.reperage.trouve else QDialog.Rejected
 
-        with mock.patch.object(kd, "lister_blocs", lambda: blocs(etat["disques"])), \
-                mock.patch.object(kd, "lister_destinations",
+        with simuler("lister_blocs", lambda: blocs(etat["disques"])), \
+                simuler("lister_destinations",
                                   lambda exclus: destinations(exclus, etat["disques"])), \
-                mock.patch.object(kd, "disques_sous_jacents", lambda c: {"/dev/sda"}), \
-                mock.patch.object(kd, "demonter_orphelins"), \
-                mock.patch.object(kd, "signature_disque", lambda d: etat["disques"].get(d)), \
-                mock.patch.object(kd, "FenetreReperage", FauxReperage), \
+                simuler("disques_sous_jacents", lambda c: {"/dev/sda"}), \
+                simuler("demonter_orphelins"), \
+                simuler("signature_disque", lambda d: etat["disques"].get(d)), \
+                simuler("FenetreReperage", FauxReperage), \
                 mock.patch.object(QMessageBox, "warning") as alerte:
             f = kd.FenetreDestination(None, "/dev/sda1", "Sauvetage")
             f.reperer()
@@ -869,7 +890,7 @@ class TestZones(unittest.TestCase):
         self.assertIn("AUTRE disque", f.info)
         # Identité du disque débranché illisible (lsblk en échec) : pas de choix d'office.
         vraie = kd.identite_affichee
-        with mock.patch.object(kd, "identite_affichee",
+        with simuler("identite_affichee",
                                lambda c, blocs: None if c == b else vraie(c, blocs)):
             f = self.reperer({a: "S", b: "D"}, {a: "S", c: "AUTRE"}, [{a}, {a, c}])
         self.assertIsNone(f.choisi)
@@ -884,10 +905,10 @@ class TestZones(unittest.TestCase):
                        "serie": "", "taille": 1, "etiquette": "", "usb": True, "systeme": False,
                        "point": None, "libre": None, "lecture_seule": False}]
         signatures = {"/dev/sda": "12"}
-        with mock.patch.object(kd, "lister_destinations", lambda exclus: sans_serie), \
-                mock.patch.object(kd, "disques_sous_jacents", lambda c: {"/dev/sda"}), \
-                mock.patch.object(kd, "lister_blocs", lambda: []), \
-                mock.patch.object(kd, "signature_disque", signatures.get), \
+        with simuler("lister_destinations", lambda exclus: sans_serie), \
+                simuler("disques_sous_jacents", lambda c: {"/dev/sda"}), \
+                simuler("lister_blocs", lambda: []), \
+                simuler("signature_disque", signatures.get), \
                 mock.patch.object(QMessageBox, "warning") as alerte:
             for apres in ({}, {"/dev/sda": "15"}):  # absente, ou même nom rebranché
                 signatures.clear()
@@ -922,8 +943,8 @@ class TestZones(unittest.TestCase):
                     return subprocess.CompletedProcess(args, code, "" if code else sortie, "")
 
                 with mock.patch.object(kd.subprocess, "run", faux_run), \
-                        mock.patch.object(kd, "type_racine", lambda: racine), \
-                        mock.patch.object(kd, "disques_sous_jacents",
+                        simuler("type_racine", lambda: racine), \
+                        simuler("disques_sous_jacents",
                                           lambda c: {"/dev/sdz"} if porteurs is None else porteurs):
                     return kd.disques_support_live(d)
 
@@ -938,13 +959,13 @@ class TestZones(unittest.TestCase):
             self.assertIsNone(support("overlay", ["8:99"]))
             self.assertIsNone(support("overlay", ["8:17"], porteurs=set()))
             self.assertIsNone(support(None, []))
-        self.assertIsNotNone(kd.type_racine())
-        with mock.patch.object(kd, "disques_support_live", lambda: None), \
+        self.assertIsNotNone(securite.type_racine())
+        with simuler("disques_support_live", lambda: None), \
                 mock.patch.object(kd.subprocess, "run", lambda a, **k:
                                   subprocess.CompletedProcess(a, 0, "/endroit/inconnu\n", "")):
             self.assertTrue(kd.device_contient_systeme("/dev/sdz"))
-        with mock.patch.object(kd, "disques_support_live", lambda: {"/dev/sdz"}), \
-                mock.patch.object(kd, "disques_du_chemin", lambda c: {c}), \
+        with simuler("disques_support_live", lambda: {"/dev/sdz"}), \
+                simuler("disques_du_chemin", lambda c: {c}), \
                 mock.patch.object(kd.subprocess, "run", lambda a, **k:
                                   subprocess.CompletedProcess(a, 0, "/endroit/inconnu\n", "")):
             self.assertTrue(kd.device_contient_systeme("/dev/sdz"))
@@ -954,10 +975,10 @@ class TestZones(unittest.TestCase):
         with tempfile.TemporaryDirectory() as dossier:
             d = kd.destinations_depuis_lsblk(self.LSBLK, {"/dev/sda"})[:1]
             d[0].update(libre=None, lecture_seule=False, doute_live=True)
-            with mock.patch.object(kd, "lister_destinations", lambda exclus: d), \
-                    mock.patch.object(kd, "disques_sous_jacents", lambda c: {"/dev/sda"}), \
-                    mock.patch.object(kd, "signature_disque", lambda n: "1"), \
-                    mock.patch.object(kd, "ouvrir_disque", lambda x: (dossier, None)), \
+            with simuler("lister_destinations", lambda exclus: d), \
+                    simuler("disques_sous_jacents", lambda c: {"/dev/sda"}), \
+                    simuler("signature_disque", lambda n: "1"), \
+                    simuler("ouvrir_disque", lambda x: (dossier, None)), \
                     mock.patch.object(QMessageBox, "question",
                                       return_value=QMessageBox.No) as question:
                 f = kd.FenetreDestination(None, "/dev/sda1", "Sauvetage")
@@ -981,10 +1002,10 @@ class TestZones(unittest.TestCase):
                 ouverts.append(d["dev"])
                 return dossier, None
 
-            with mock.patch.object(kd, "lister_destinations", lambda exclus: [ro] + base), \
-                    mock.patch.object(kd, "disques_sous_jacents", lambda c: {"/dev/sda"}), \
-                    mock.patch.object(kd, "signature_disque", lambda d: "1"), \
-                    mock.patch.object(kd, "ouvrir_disque", ouvrir):
+            with simuler("lister_destinations", lambda exclus: [ro] + base), \
+                    simuler("disques_sous_jacents", lambda c: {"/dev/sda"}), \
+                    simuler("signature_disque", lambda d: "1"), \
+                    simuler("ouvrir_disque", ouvrir):
                 f = kd.FenetreDestination(None, "/dev/sda1", "Sauvetage")
                 self.assertFalse(f.btn_choisir.isEnabled())
                 f.charger("/dev/sdd")  # lecture seule : pas sélectionnable
@@ -1004,9 +1025,9 @@ class TestZones(unittest.TestCase):
         principale = kd.KDiskApp()
         principale.tests_smart["/dev/x"] = {"etat": "en_cours"}
         zone = kd.KSauvetageWindow(principale)
-        with mock.patch.object(kd, "lister_destinations", lambda exclus: []), \
-                mock.patch.object(kd, "signature_disque", lambda d: "1"), \
-                mock.patch.object(kd, "FenetreReperage") as reperage, \
+        with simuler("lister_destinations", lambda exclus: []), \
+                simuler("signature_disque", lambda d: "1"), \
+                simuler("FenetreReperage") as reperage, \
                 mock.patch.object(QMessageBox, "warning") as alerte:
             f = kd.FenetreDestination(zone, "/dev/sda1", "Sauvetage")
             f.reperer()
@@ -1024,7 +1045,7 @@ class TestZones(unittest.TestCase):
             self.assertIn("espace libre", f.lbl_resume.text())
             self.assertNotIn("inconnu", f.lbl_resume.text())
             with mock.patch.object(QMessageBox, "information"), \
-                    mock.patch.object(kd, "disques_du_chemin",
+                    simuler("disques_du_chemin",
                                       lambda c: {"/dev/s"} if c == source else {"/dev/d"}), \
                     mock.patch.object(QMessageBox, "question", return_value=QMessageBox.No) as q:
                 f.lancer_sauvetage()
@@ -1040,7 +1061,7 @@ class TestZones(unittest.TestCase):
             avant = sorted(os.listdir(dest))
             f.dossier_auto = os.path.join(dest, "Autre")
             f.txt_destination.setText(f.dossier_auto)
-            with mock.patch.object(kd, "disques_du_chemin", lambda c: {"/dev/s"}), \
+            with simuler("disques_du_chemin", lambda c: {"/dev/s"}), \
                     mock.patch.object(QMessageBox, "critical") as critique, \
                     mock.patch.object(QMessageBox, "question") as q:
                 f.lancer_sauvetage()
@@ -1048,7 +1069,7 @@ class TestZones(unittest.TestCase):
             self.assertEqual(q.call_count, 0)
             self.assertEqual(sorted(os.listdir(dest)), avant)
             # Disques non identifiables : question, « Non » par défaut.
-            with mock.patch.object(kd, "disques_du_chemin", lambda c: set()), \
+            with simuler("disques_du_chemin", lambda c: set()), \
                     mock.patch.object(QMessageBox, "question", return_value=QMessageBox.No) as q:
                 f.lancer_sauvetage()
             self.assertIn("n'a pas pu vérifier", q.call_args[0][2])
@@ -1102,10 +1123,10 @@ class TestZones(unittest.TestCase):
             commandes.append(cmd)
             return subprocess.CompletedProcess(cmd, 1, "", "simulé")
         f.demonter_partitions = lambda d: []
-        with mock.patch.object(kd, "device_contient_systeme", lambda d: False), \
-                mock.patch.object(kd, "option_nom_exfat", lambda: "-L"), \
+        with simuler("device_contient_systeme", lambda d: False), \
+                simuler("option_nom_exfat", lambda: "-L"), \
                 mock.patch.object(kd.shutil, "which", lambda n: "/bin/" + n), \
-                mock.patch.object(kd, "executer_commande", faux_executer), \
+                simuler("executer_commande", faux_executer), \
                 mock.patch.object(QInputDialog, "getText", return_value=("Photos iPhone", True)), \
                 mock.patch.object(QMessageBox, "question", return_value=QMessageBox.Yes), \
                 mock.patch.object(QMessageBox, "critical"), \
@@ -1174,7 +1195,7 @@ class TestZones(unittest.TestCase):
             QTimer.singleShot(200, lambda: QTest.mouseClick(f.btn_arreter, Qt.LeftButton))
             with mock.patch.object(QMessageBox, "information"), \
                     mock.patch.object(QMessageBox, "question", return_value=QMessageBox.Yes), \
-                    mock.patch.object(kd, "copier_fichier_par_blocs", lente):
+                    simuler("copier_fichier_par_blocs", lente):
                 f.lancer_sauvetage()
             self.assertIn("interrompu", f.log_text.toPlainText())
             self.assertNotIn("f2.jpg", os.listdir(dest))
@@ -1316,7 +1337,7 @@ class TestClonage(unittest.TestCase):
     def test_fermeture_forcee_si_l_outil_ne_repond_pas(self):
         self.lancer_faux_ddrescue(30)
         with mock.patch.object(QMessageBox, "question", return_value=QMessageBox.Yes), \
-                mock.patch.object(kd, "DELAI_ARRET_DDRESCUE_MS", 300):
+                simuler("DELAI_ARRET_DDRESCUE_MS", 300):
             self.assertTrue(self.f.close())
         self.assertIsNone(self.f.process)
 
@@ -1338,11 +1359,11 @@ class TestClonage(unittest.TestCase):
         for choix, lances in (("Garder la copie", 0), ("Repartir de zéro", 1)):
             with open(self.journal, "w") as h:
                 h.write(contenu)
-            with mock.patch.object(kd, "lister_blocs", lambda: [bloc]), \
+            with simuler("lister_blocs", lambda: [bloc]), \
                     mock.patch.object(kd.shutil, "which", lambda n: "/bin/" + n), \
-                    mock.patch.object(kd, "disques_du_chemin",
+                    simuler("disques_du_chemin",
                                       lambda c: {"src" if c == source else "dst"}), \
-                    mock.patch.object(kd, "preparer_journal_clonage",
+                    simuler("preparer_journal_clonage",
                                       lambda *a: (self.journal, None)), \
                     mock.patch.object(QMessageBox, "exec_",
                                       lambda b: textes.append(b.text())), \
@@ -1369,14 +1390,14 @@ class TestClonage(unittest.TestCase):
         bloc = {"nom": "/dev/kd-factice", "taille": 2 * 1024 * 1024,
                 "type": "disk", "affichage": "factice"}
         for raison, lances in (("disque en service", 0), (None, 1)):
-            with mock.patch.object(kd, "lister_blocs", lambda: [bloc]), \
+            with simuler("lister_blocs", lambda: [bloc]), \
                     mock.patch.object(kd.shutil, "which", lambda n: "/bin/" + n), \
-                    mock.patch.object(kd, "DOSSIER_CLONAGES", self.d), \
-                    mock.patch.object(kd, "rendre_dossier_historique_a_utilisateur"), \
-                    mock.patch.object(kd, "disques_du_chemin", lambda c: {c}), \
-                    mock.patch.object(kd, "device_contient_systeme", lambda c: False), \
-                    mock.patch.object(kd, "demonter_destination", lambda c, log_fn: []), \
-                    mock.patch.object(kd, "destination_occupee", lambda c, r=raison: r), \
+                    simuler("DOSSIER_CLONAGES", self.d), \
+                    simuler("rendre_dossier_historique_a_utilisateur"), \
+                    simuler("disques_du_chemin", lambda c: {c}), \
+                    simuler("device_contient_systeme", lambda c: False), \
+                    simuler("demonter_destination", lambda c, log_fn: []), \
+                    simuler("destination_occupee", lambda c, r=raison: r), \
                     mock.patch.object(kd.QProcess, "start") as start, \
                     mock.patch.object(QMessageBox, "question", return_value=QMessageBox.Yes), \
                     mock.patch.object(QMessageBox, "critical") as critique:
