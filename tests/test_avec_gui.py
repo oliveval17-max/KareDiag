@@ -34,7 +34,7 @@ except ImportError:
 import karediag as kd  # noqa: E402
 
 import kdiag  # noqa: E402
-from kdiag import disques, securite, smart  # noqa: E402
+from kdiag import destinations, disques, sauvetage, securite, smart  # noqa: E402
 
 MODULES = [kd] + [importlib.import_module("kdiag." + m.name)
                   for m in pkgutil.iter_modules(kdiag.__path__)]
@@ -735,7 +735,7 @@ class TestZones(unittest.TestCase):
     ]}
 
     def test_destinations_proposees(self):
-        d = kd.destinations_depuis_lsblk(self.LSBLK, {"/dev/sda"}, "/dev/nvme0n1p2", "/home/x")
+        d = destinations.destinations_depuis_lsblk(self.LSBLK, {"/dev/sda"}, "/dev/nvme0n1p2", "/home/x")
         # Ni la source, ni l'EFI, ni une autre partition du disque système, ni le swap.
         self.assertEqual([x["dev"] for x in d], ["/dev/sdb1", "/dev/nvme0n1p2"])
         self.assertEqual(d[1]["point"], "/home/x")
@@ -749,7 +749,7 @@ class TestZones(unittest.TestCase):
              "mountpoint": "/run/live/medium"},
             {"path": "/dev/sdz2", "type": "part", "size": 10 ** 10, "fstype": "ext4",
              "mountpoint": None}]}]}
-        self.assertEqual(kd.destinations_depuis_lsblk(live, set(), None, "/home/x"), [])
+        self.assertEqual(destinations.destinations_depuis_lsblk(live, set(), None, "/home/x"), [])
 
     def test_reperage_debrancher_rebrancher(self):
         a, b, c = "/dev/sda", "/dev/sdb", "/dev/sdc"
@@ -778,12 +778,12 @@ class TestZones(unittest.TestCase):
 
     def test_cle_live_mx_linux_protegee(self):
         """antiX et MX montent leur clé Live dans /live/boot-dev."""
-        self.assertEqual(kd.points_montage_proteges("/live/boot-dev"), ["/live/boot-dev"])
-        self.assertEqual(kd.points_montage_proteges("/livestock\n/media/x/CLE"), [])
+        self.assertEqual(securite.points_montage_proteges("/live/boot-dev"), ["/live/boot-dev"])
+        self.assertEqual(securite.points_montage_proteges("/livestock\n/media/x/CLE"), [])
         live = {"blockdevices": [{"path": "/dev/sdz", "type": "disk", "size": 10 ** 11, "children": [
             {"path": "/dev/sdz1", "type": "part", "size": 10 ** 11, "fstype": "ext4",
              "mountpoint": "/live/boot-dev"}]}]}
-        self.assertEqual(kd.destinations_depuis_lsblk(live, set(), None, "/home/x"), [])
+        self.assertEqual(destinations.destinations_depuis_lsblk(live, set(), None, "/home/x"), [])
 
     def test_cle_de_demarrage_grisee(self):
         """Cas réel : clé Zorin branchée, PC démarré sur son système installé."""
@@ -795,14 +795,14 @@ class TestZones(unittest.TestCase):
                      {"path": "/dev/sdc3", "type": "part", "size": 11 * 10 ** 9, "fstype": "ext4",
                       "label": "writable"}]}
         donnees = {"blockdevices": [zorin, self.LSBLK["blockdevices"][1]]}
-        d = kd.destinations_depuis_lsblk(donnees, set(), None, "/home/x")
+        d = destinations.destinations_depuis_lsblk(donnees, set(), None, "/home/x")
         self.assertEqual([x["dev"] for x in d], ["/dev/sdb1", "/dev/sdc"])
         self.assertIn("clé de démarrage Linux", kd.texte_destination(d[1]))
         # Un nom contenant « live » reste un disque ordinaire (concerts...).
         concert = {"blockdevices": [{"path": "/dev/sdd", "type": "disk", "size": 10 ** 12, "children": [
             {"path": "/dev/sdd1", "type": "part", "size": 10 ** 12, "fstype": "ext4",
              "label": "Concerts-Live"}]}]}
-        self.assertFalse(kd.destinations_depuis_lsblk(concert, set())[0].get("cle_live"))
+        self.assertFalse(destinations.destinations_depuis_lsblk(concert, set())[0].get("cle_live"))
         for x in d:
             x.update(libre=None, lecture_seule=False)
         with simuler("lister_destinations", lambda exclus: d), \
@@ -951,7 +951,7 @@ class TestZones(unittest.TestCase):
                         simuler("type_racine", lambda: racine), \
                         simuler("disques_sous_jacents",
                                           lambda c: {"/dev/sdz"} if porteurs is None else porteurs):
-                    return kd.disques_support_live(d)
+                    return securite.disques_support_live(d)
 
             self.assertEqual(support("overlay", ["8:17", "0:25"]), {"/dev/sdz"})
             self.assertEqual(support("overlay", ["0:25"]), set())  # tout en mémoire
@@ -978,7 +978,7 @@ class TestZones(unittest.TestCase):
 
     def test_cle_live_non_identifiee_demande_confirmation(self):
         with tempfile.TemporaryDirectory() as dossier:
-            d = kd.destinations_depuis_lsblk(self.LSBLK, {"/dev/sda"})[:1]
+            d = destinations.destinations_depuis_lsblk(self.LSBLK, {"/dev/sda"})[:1]
             d[0].update(libre=None, lecture_seule=False, doute_live=True)
             with simuler("lister_destinations", lambda exclus: d), \
                     simuler("disques_sous_jacents", lambda c: {"/dev/sda"}), \
@@ -998,7 +998,7 @@ class TestZones(unittest.TestCase):
 
     def test_fenetre_destination(self):
         with tempfile.TemporaryDirectory() as dossier:
-            base = kd.destinations_depuis_lsblk(self.LSBLK, {"/dev/sda"})
+            base = destinations.destinations_depuis_lsblk(self.LSBLK, {"/dev/sda"})
             base[0].update(libre=None, lecture_seule=False)
             ro = dict(base[0], disque="/dev/sdd", lecture_seule=True, libre=5, point="/x")
             ouverts = []
@@ -1191,7 +1191,7 @@ class TestZones(unittest.TestCase):
     def test_sauvetage_arret_par_le_bouton(self):
         with tempfile.TemporaryDirectory() as d:
             f, _, dest = self.sauvetage(d, 3, 1024)
-            vraie = kd.copier_fichier_par_blocs
+            vraie = sauvetage.copier_fichier_par_blocs
 
             def lente(*a, **k):
                 time.sleep(0.5)

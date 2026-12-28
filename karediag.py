@@ -18,8 +18,6 @@
 
 import sys
 import re
-import contextlib
-import errno
 import subprocess
 import json
 import os
@@ -74,6 +72,10 @@ try:
         html_ligne_avertissement, limiter_lignes, nettoyer_sortie_terminal,
         priorite_basse, taille_humaine
     )
+    from kdiag.destinations import (
+        creer_dossier_destination, demonter_orphelins, dossier_date,
+        lister_destinations, nom_destination, ouvrir_disque, texte_destination
+    )
     from kdiag.disques import (
         Reperage, avertissement_usb2, cibles_montables,
         description_peripherique, disque_parent, disques_branches, fstype_de,
@@ -84,12 +86,17 @@ try:
         SCRIPT_EFFACER_SIGNATURES, nettoyer_nom_disque, option_nom_exfat,
         script_formatage
     )
+    from kdiag.sauvetage import (
+        FAMILLES_FORMATS, POINT_MONTAGE_SAUVETAGE, bilan_recuperation,
+        construire_args_recherche, copier_fichiers, dossiers_systeme_ignores,
+        extensions_familles_actives, mesurer_fichiers,
+        options_montage_lecture_seule, planifier_copies,
+        texte_bilan_recuperation
+    )
     from kdiag.securite import (
         demonter_chemin, demonter_destination, destination_occupee,
         device_contient_systeme, disques_du_chemin, disques_sous_jacents,
-        disques_support_live, est_root, liste_points_montage,
-        peripherique_de_sortie_findmnt, point_montage_de,
-        points_montage_proteges, prefixe_privilege
+        est_root, liste_points_montage, point_montage_de, prefixe_privilege
     )
     from kdiag.smart import (
         VERDICTS_SMART, analyser_etat_autotest, analyser_sante_smart,
@@ -99,9 +106,8 @@ try:
     from kdiag.utilisateur import (
         HISTORY_DIR, bureau_utilisateur, disques_dans_media,
         dossier_cree_par_dialogue, en_tant_qu_utilisateur_original,
-        nom_utilisateur_original, ouvrir_dossier_utilisateur,
-        rendre_dossier_historique_a_utilisateur, rendre_proprietaire,
-        uid_proprietaire_original
+        ouvrir_dossier_utilisateur, rendre_dossier_historique_a_utilisateur,
+        rendre_proprietaire, uid_proprietaire_original
     )
 except ImportError as e:
     sys.exit(f"KareDiag est incomplet ({e}).\n"
@@ -306,39 +312,6 @@ class TamponJournal(QObject):
 # Authentification unique : l'application est élevée en root
 # une seule fois au lancement (via PolicyKit), comme GParted.
 # ============================================================
-
-
-CATEGORIES_RECUPERATION = (
-    ("photos", {"jpg", "jpeg", "png", "gif", "bmp", "tif", "tiff", "heic", "webp", "raw",
-                "cr2", "cr3", "nef", "arw", "dng", "orf", "rw2", "psd"}),
-    ("vidéos", {"mp4", "mov", "avi", "mkv", "mts", "m2ts", "3gp", "wmv", "mpg", "mpeg",
-                "m4v", "webm", "flv"}),
-    ("musiques", {"mp3", "flac", "wav", "m4a", "ogg", "wma", "aac", "opus", "aiff"}),
-    ("documents", {"pdf", "doc", "docx", "odt", "xls", "xlsx", "ods", "ppt", "pptx", "odp",
-                   "txt", "rtf", "csv", "epub"}),
-)
-
-
-def bilan_recuperation(dossiers):
-    """Compte les fichiers récupérés par grande famille : {famille: nombre}."""
-    bilan = {nom: 0 for nom, _ in CATEGORIES_RECUPERATION}
-    bilan["autres"] = 0
-    for dossier in dossiers:
-        for _, _, fichiers in os.walk(dossier):
-            for nom_fichier in fichiers:
-                if nom_fichier == "report.xml":  # journal de PhotoRec, pas un fichier sauvé
-                    continue
-                extension = nom_fichier.rpartition(".")[2].lower()
-                famille = next((nom for nom, extensions in CATEGORIES_RECUPERATION
-                                if extension in extensions), "autres")
-                bilan[famille] += 1
-    return bilan
-
-
-def texte_bilan_recuperation(bilan):
-    """« 2 104 photos • 812 documents • 496 autres » (familles vides omises)."""
-    return " • ".join(f"{nombre:,} {famille if nombre > 1 else famille[:-1]}".replace(",", " ")
-                      for famille, nombre in bilan.items() if nombre)
 
 
 def choisir_dossier(parent, titre, dossier_initial, log_fn=None):
@@ -1901,322 +1874,11 @@ def gerer_exception_non_geree(exc_type, exc, tb):
 # ============================================================
 
 
-TAILLE_BLOC_COPIE = 4 * 1024 * 1024
-# Au-delà, on attend que le disque ait réellement écrit : sinon la mémoire
-# se remplit de données en attente et tout le PC ralentit.
-OCTETS_AVANT_ECRITURE_REELLE = 32 * 1024 * 1024
-
-
-def ecrire_reellement(fichier):
-    """Force l'écriture sur le disque puis libère la mémoire cache."""
-    fichier.flush()
-    try:
-        os.fdatasync(fichier.fileno())
-        os.posix_fadvise(fichier.fileno(), 0, 0, os.POSIX_FADV_DONTNEED)
-    except OSError as e:
-        # Fonction absente de certains systèmes de fichiers : sans gravité.
-        # Une vraie erreur (disque plein, panne) est transmise.
-        if e.errno not in (errno.EINVAL, errno.ENOSYS, errno.EOPNOTSUPP):
-            raise
-
-
-def copier_fichier_par_blocs(source, cible, doit_arreter=None, apres_bloc=None,
-                             taille_bloc=TAILLE_BLOC_COPIE):
-    """Copie un fichier par blocs (métadonnées conservées, comme copy2).
-
-    Entre deux blocs, appelle apres_bloc() (pour garder l'interface vivante)
-    puis doit_arreter() : si celle-ci est vraie, la copie s'arrête et le
-    fichier incomplet est supprimé. Renvoie True si la copie est complète,
-    False si elle a été interrompue ; les erreurs de lecture ou d'écriture
-    sont propagées à l'appelant.
-    """
-    interrompu = False
-    en_attente = 0
-    with open(source, "rb") as src, open(cible, "xb") as dst:
-        while True:
-            bloc = src.read(taille_bloc)
-            if not bloc:
-                break
-            dst.write(bloc)
-            en_attente += len(bloc)
-            if en_attente >= OCTETS_AVANT_ECRITURE_REELLE:
-                ecrire_reellement(dst)
-                en_attente = 0
-            if apres_bloc:
-                apres_bloc()
-            if doit_arreter and doit_arreter():
-                interrompu = True
-                break
-        if not interrompu and en_attente >= 1024 * 1024:
-            ecrire_reellement(dst)
-    if interrompu:
-        try:
-            os.remove(cible)
-        except OSError:
-            pass
-        return False
-    shutil.copystat(source, cible)
-    return True
-
-
 # ============================================================
 # KareDiag - Zone 17 : Sauvetage de documents (helpers purs)
 # Recherche par formats et copie vers un disque annexe pour
 # récupérer les données d'un disque fatigué avant sa mort.
 # ============================================================
-
-FAMILLES_FORMATS = [
-    ("Images", [".jpg", ".jpeg", ".png", ".gif", ".bmp", ".webp",
-                ".tiff", ".tif", ".svg", ".svgz", ".xcf"]),
-    ("Documents", [".pdf", ".doc", ".docx", ".odt", ".xls", ".xlsx",
-                   ".ods", ".ppt", ".pptx", ".odp", ".txt", ".rtf", ".csv"]),
-    ("Audio", [".mp3", ".wav", ".flac", ".m4a", ".ogg", ".opus",
-               ".aif", ".aiff", ".dsf", ".dff", ".ape", ".wv", ".wma"]),
-    ("Vidéo", [".mp4", ".avi", ".mkv", ".mov", ".wmv", ".mpg", ".mpeg", ".mts"]),
-    ("Archives", [".zip", ".rar", ".7z", ".tar", ".gz", ".bz2", ".xz"]),
-    ("E-mails et bases", [".pst", ".eml", ".dbx", ".mbox"]),
-]
-
-# Dossiers système exclus de la recherche (insensible à la casse).
-# Ils ne sont écartés qu'À LA RACINE du disque exploré : un dossier
-# personnel « dev », « lib » ou « run » situé plus bas doit rester visible.
-DOSSIERS_SYSTEME_EXCLUS = {
-    "windows", "program files", "program files (x86)", "programdata",
-    "$recycle.bin", "system volume information",
-    "proc", "sys", "dev", "run", "var", "usr", "bin", "sbin",
-    "lib", "lib32", "lib64", "libx32", "boot", "etc", "opt",
-    "snap", "flatpak", "tmp", ".snapshots",
-}
-
-# Données d'applications Windows : écartées à tout niveau
-# (C:\Users\<nom>\AppData ne se trouve pas à la racine).
-DOSSIERS_SYSTEME_PARTOUT = {"appdata"}
-
-# Corbeilles (.trash* : .Trash, .Trash-1000, .Trashes... et tout dossier
-# « trash »), exclues par défaut : elles contiennent des fichiers que
-# l'utilisateur a volontairement supprimés. La Zone 17 permet toutefois
-# de les inclure (case « Inclure les corbeilles »).
-CORBEILLES_EXCLUES = {
-    ".trash*", "trash",
-}
-
-POINT_MONTAGE_SAUVETAGE = "/mnt/karediag_sauvetage"
-
-
-def options_montage_lecture_seule(fstype):
-    """Options de « mount » pour une lecture VRAIMENT sans écriture.
-
-    « -o ro » seul ne suffit pas : ext3/ext4 rejoue son journal au montage
-    et XFS rejoue son log, ce qui ÉCRIT sur un disque peut-être mourant.
-    « noload » (ext) et « norecovery » (xfs) l'en empêchent.
-    """
-    fstype = (fstype or "").strip().lower()
-    if fstype in ("ext3", "ext4"):
-        return "ro,noload"
-    if fstype == "xfs":
-        return "ro,norecovery"
-    return "ro"
-
-
-def normaliser_extensions(texte):
-    """Transforme un texte libre ("jpg, PNG; heic") en ensemble {".jpg", ".png", ".heic"}."""
-    extensions = set()
-    for morceau in texte.replace(",", " ").replace(";", " ").split():
-        morceau = morceau.strip().lower().lstrip(".")
-        if not morceau:
-            continue
-        if all(c.isalnum() or c in "_-" for c in morceau):
-            extensions.add("." + morceau)
-    return extensions
-
-
-def extensions_familles_actives(cases, perso=""):
-    """cases : {nom_de_famille: bool} + extensions personnalisées → ensemble."""
-    ens = set()
-    for nom, exts in FAMILLES_FORMATS:
-        if cases.get(nom):
-            ens.update(e.lower() for e in exts)
-    ens.update(normaliser_extensions(perso))
-    return ens
-
-
-def est_dossier_systeme(chemin, racine):
-    """True si le chemin est dans un dossier système (même règle que find)."""
-    try:
-        relatif = os.path.relpath(chemin, racine)
-    except ValueError:
-        return False
-    composants = [c.lower() for c in relatif.split(os.sep)]
-    if composants and composants[0] in DOSSIERS_SYSTEME_EXCLUS:
-        return True
-    return any(c in DOSSIERS_SYSTEME_PARTOUT for c in composants)
-
-
-def dossiers_systeme_ignores(racine):
-    """Dossiers de la racine que la recherche va ignorer (pour en informer)."""
-    try:
-        noms = os.listdir(racine)
-    except OSError:
-        return []
-    return sorted(n for n in noms
-                  if n.lower() in DOSSIERS_SYSTEME_EXCLUS
-                  and os.path.isdir(os.path.join(racine, n)))
-
-
-def nom_destination_unique(chemin):
-    """Ajoute _1, _2... avant l'extension si le fichier existe déjà."""
-    if not os.path.exists(chemin):
-        return chemin
-    base, ext = os.path.splitext(chemin)
-    indice = 1
-    while os.path.exists(f"{base}_{indice}{ext}"):
-        indice += 1
-    return f"{base}_{indice}{ext}"
-
-
-def construire_args_recherche(racine, extensions, exclure_systeme=True,
-                              exclure_corbeilles=True):
-    """Construit la liste d'arguments de find (fonction pure, testable).
-
-    Prune les dossiers système et (sauf demande explicite) les corbeilles,
-    puis imprime les fichiers dont le nom correspond à l'une des
-    extensions (insensible à la casse).
-    """
-    if not racine or not extensions:
-        return None
-    # Sans barre finale, pour que « racine + / + nom » corresponde aux
-    # chemins affichés par find (pour « / », le préfixe est vide).
-    racine = racine.rstrip("/") or "/"
-    args = ["find", racine]
-    if exclure_systeme:
-        # Dossiers système : seulement directement sous la racine.
-        # -ipath interprète * ? [ \ comme des jokers : on les neutralise.
-        prefixe = re.sub(r"([\\*?\[])", r"\\\1", racine.rstrip("/"))
-        args += ["(", "-type", "d", "("]
-        for i, nom in enumerate(sorted(DOSSIERS_SYSTEME_EXCLUS)):
-            if i:
-                args += ["-o"]
-            args += ["-ipath", prefixe + "/" + nom]
-        args += [")", "-prune", ")", "-o"]
-        # Données d'applications : à tout niveau.
-        args += ["(", "-type", "d", "("]
-        for i, nom in enumerate(sorted(DOSSIERS_SYSTEME_PARTOUT)):
-            if i:
-                args += ["-o"]
-            args += ["-iname", nom]
-        args += [")", "-prune", ")", "-o"]
-    if exclure_corbeilles:
-        args += ["(", "-type", "d", "("]
-        for i, nom in enumerate(sorted(CORBEILLES_EXCLUES)):
-            if i:
-                args += ["-o"]
-            args += ["-iname", nom]
-        args += [")", "-prune", ")", "-o"]
-    args += ["-type", "f", "("]
-    for i, ext in enumerate(sorted(extensions)):
-        if i:
-            args += ["-o"]
-        args += ["-iname", "*" + ext]
-    args += [")", "-print"]
-    return args
-
-
-def planifier_copies(resultats, racine, destination, garder_arbo):
-    """Calcule la liste des copies [(source, cible)] avec dédoublonnage à plat.
-
-    resultats : liste de chemins ; renvoie [(source, cible, taille)] et la
-    liste des fichiers introuvables depuis la recherche.
-    """
-    copies = []
-    introuvables = []
-    occupes = set()
-    for chemin in resultats:
-        taille = None
-        try:
-            taille = os.stat(chemin).st_size
-        except OSError:
-            introuvables.append(chemin)
-            continue
-        if garder_arbo:
-            try:
-                relatif = os.path.relpath(chemin, racine)
-            except ValueError:
-                relatif = os.path.basename(chemin)
-            cible = os.path.join(destination, relatif)
-        else:
-            cible = os.path.join(destination, os.path.basename(chemin))
-        # Dédoublonnage simulé : la copie réelle utilisera nom_destination_unique
-        if not garder_arbo:
-            base, ext = os.path.splitext(cible)
-            indice = 1
-            while cible.lower() in occupes:
-                cible = f"{base}_{indice}{ext}"
-                indice += 1
-        occupes.add(cible.lower())
-        copies.append((chemin, cible, taille))
-    return copies, introuvables
-
-
-def mesurer_fichiers(chemins):
-    """[(chemin, taille)] des fichiers accessibles, et nombre d'inaccessibles."""
-    resultats = []
-    inaccessibles = 0
-    for chemin in chemins:
-        if not chemin:
-            continue
-        try:
-            resultats.append((chemin, os.stat(chemin).st_size))
-        except OSError:
-            inaccessibles += 1
-    return resultats, inaccessibles
-
-
-def copier_fichiers(copies, doit_arreter, avancement, log_fn):
-    """Copie [(source, cible, taille)] en sautant les fichiers illisibles.
-
-    Conçue pour un fil séparé : ne touche à aucun objet graphique. Tient à
-    jour avancement = [fichiers traités, octets copiés]. Renvoie (nombre
-    copié, octets copiés, erreurs, chemins à rendre à l'utilisateur).
-    """
-    copies_ok = 0
-    octets_ok = 0
-    erreurs = []
-    a_rendre = []
-    total = len(copies)
-    for i, (source, cible, taille) in enumerate(copies, 1):
-        if doit_arreter():
-            log_fn(f"Sauvetage interrompu à la demande ({i - 1}/{total} fichiers traités).")
-            break
-        cible_finale = None
-        try:
-            dossier_cible = os.path.dirname(cible)
-            if dossier_cible and not os.path.isdir(dossier_cible):
-                os.makedirs(dossier_cible, exist_ok=True)
-                a_rendre.append(dossier_cible)
-            cible_finale = nom_destination_unique(cible)
-            if not copier_fichier_par_blocs(source, cible_finale,
-                                            doit_arreter=doit_arreter):
-                # Fichier incomplet déjà supprimé : on s'arrête là.
-                log_fn(f"Sauvetage interrompu à la demande "
-                       f"({i - 1}/{total} fichiers traités en entier).")
-                break
-            a_rendre.append(cible_finale)
-            copies_ok += 1
-            octets_ok += taille
-        except Exception as e:
-            erreurs.append(f"{source} — {e}")
-            # Une copie interrompue laisse un fichier tronqué qui
-            # ressemble à un fichier valide : on le supprime. Son nom
-            # a été choisi inexistant (nom_destination_unique), donc
-            # ce n'est jamais un fichier préexistant de l'utilisateur.
-            if cible_finale and os.path.isfile(cible_finale):
-                with contextlib.suppress(OSError):
-                    os.remove(cible_finale)
-            if len(erreurs) <= 50:
-                log_fn(f"⚠ ILLISIBLE, sauté : {source}")
-        avancement[0] = i
-        avancement[1] = octets_ok
-    return copies_ok, octets_ok, erreurs, a_rendre
 
 
 # ============================================================
@@ -3656,235 +3318,6 @@ def arreter_outil_fermeture(processus, nom, log_fn=None):
 # Un débutant pense « mon gros disque noir », pas « /media/x/KAREDIAG1 » :
 # on lui montre des disques, jamais des chemins.
 # ============================================================
-FS_DESTINATION = {"ext2", "ext3", "ext4", "xfs", "btrfs", "f2fs", "ntfs",
-                  "vfat", "exfat"}
-TAILLE_MINI_DESTINATION = 1024 ** 3  # écarte les partitions EFI, récupération...
-
-
-# Partitions propres aux clés de démarrage : données conservées par les
-# sessions Live (Ubuntu, Zorin, Mint, Debian) et amorçage de Ventoy.
-ETIQUETTES_CLE_LIVE = {"writable", "casper-rw", "home-rw", "persistence", "vtoyefi"}
-
-
-def est_cle_de_demarrage(noeuds):
-    """Vrai si ce disque est une clé d'installation ou Live Linux, même si
-    le PC n'a pas démarré dessus (image ISO copiée, partition de session)."""
-    return any(n.get("fstype") == "iso9660"
-               or (n.get("label") or "").strip().lower() in ETIQUETTES_CLE_LIVE
-               for n in noeuds)
-
-
-def destinations_depuis_lsblk(donnees, disques_exclus, dev_perso=None, dossier_perso=None):
-    """Destinations possibles d'après « lsblk -b --json » (fonction pure).
-
-    Écarte le disque à sauver (disques_exclus) en entier, les volumes non
-    inscriptibles ou trop petits, et le disque du système, dont seul le
-    dossier personnel est proposé (en dernier).
-    """
-    externes, internes = [], []
-
-    def points(noeud):
-        return [p for p in (noeud.get("mountpoints") or [noeud.get("mountpoint")]) if p]
-
-    def descendants(noeud):
-        yield noeud
-        for enfant in noeud.get("children") or []:
-            yield from descendants(enfant)
-
-    for disque in donnees.get("blockdevices", []):
-        chemin_disque = disque.get("path") or "/dev/" + disque.get("name", "")
-        if disque.get("type") != "disk" or chemin_disque in disques_exclus:
-            continue
-        noeuds = list(descendants(disque))
-        systeme = bool(points_montage_proteges("\n".join(
-            p.replace(" ", "\\x20") for n in noeuds for p in points(n))))
-        if not systeme and est_cle_de_demarrage(noeuds):
-            # Montrée, pour que l'utilisateur comprenne, mais inutilisable.
-            externes.append({
-                "dev": chemin_disque, "disque": chemin_disque, "fstype": None,
-                "modele": (disque.get("model") or "Clé USB").strip(),
-                "serie": (disque.get("serial") or "").strip(),
-                "taille": disque.get("size") or 0, "etiquette": "",
-                "usb": disque.get("tran") == "usb", "systeme": False,
-                "point": None, "cle_live": True,
-            })
-            continue
-        for noeud in noeuds:
-            dev = noeud.get("path") or "/dev/" + noeud.get("name", "")
-            if (noeud.get("fstype") not in FS_DESTINATION
-                    or (noeud.get("size") or 0) < TAILLE_MINI_DESTINATION
-                    or noeud.get("ro") in (True, "1")):
-                continue
-            if systeme and dev != dev_perso:
-                continue
-            montes = points(noeud)
-            entree = {
-                "dev": dev, "disque": chemin_disque, "fstype": noeud.get("fstype"),
-                "modele": (disque.get("model") or "Disque").strip(),
-                "serie": (disque.get("serial") or "").strip(),
-                "taille": disque.get("size") or 0,
-                "etiquette": (noeud.get("label") or "").strip(),
-                "usb": disque.get("tran") == "usb",
-                "systeme": systeme,
-                "point": dossier_perso if systeme else (montes[0] if montes else None),
-            }
-            (internes if systeme else externes).append(entree)
-    # Les clés de démarrage, inutilisables, passent après les vrais choix.
-    externes.sort(key=lambda d: bool(d.get("cle_live")))
-    return externes + internes
-
-
-def lister_destinations(disques_exclus):
-    """Destinations possibles, avec l'espace libre de celles déjà ouvertes."""
-    dossier_perso = os.path.expanduser("~")
-    dev_perso = None
-    try:
-        res = subprocess.run(
-            ["findmnt", "-n", "-o", "SOURCE", "--target", dossier_perso],
-            capture_output=True, text=True, timeout=15)
-        dev_perso = peripherique_de_sortie_findmnt(res.stdout)
-        # MOUNTPOINTS (util-linux >= 2.37) : tous les montages d'un volume.
-        for colonne in ("MOUNTPOINTS", "MOUNTPOINT"):
-            res = subprocess.run(
-                ["lsblk", "-b", "--json", "-o",
-                 f"NAME,PATH,TYPE,SIZE,MODEL,SERIAL,{colonne},FSTYPE,LABEL,RO,TRAN"],
-                capture_output=True, text=True, timeout=30)
-            if res.returncode == 0:
-                break
-        support = disques_support_live()
-        destinations = destinations_depuis_lsblk(
-            json.loads(res.stdout), set(disques_exclus) | (support or set()),
-            dev_perso, dossier_perso)
-        if support is None:
-            # Session Live dont la clé n'a pas pu être identifiée : chaque
-            # disque externe pourrait être cette clé.
-            for d in destinations:
-                d["doute_live"] = not d["systeme"]
-    except (OSError, ValueError, TypeError, subprocess.SubprocessError):
-        return []
-    for d in destinations:
-        d["libre"] = None
-        d["lecture_seule"] = False
-        if d["point"]:
-            try:
-                etat = os.statvfs(d["point"])
-                d["libre"] = etat.f_bavail * etat.f_frsize
-                d["lecture_seule"] = bool(etat.f_flag & os.ST_RDONLY)
-            except OSError:
-                pass
-    return destinations
-
-
-def nom_destination(d):
-    """« TOSHIBA HDWD110, S/N Y8NNHG3FS » : pour les phrases de confirmation."""
-    if d["systeme"]:
-        return "ce PC (dossier personnel)"
-    return d["modele"] + (f", S/N {d['serie']}" if d["serie"] else "")
-
-
-def texte_destination(d):
-    """Deux lignes : ce qu'on reconnaît, puis les détails."""
-    if d["systeme"]:
-        titre = "Ce PC — dossier personnel"
-    else:
-        titre = f"{d['modele']} — {taille_humaine(d['taille'])}" + (" (USB)" if d["usb"] else "")
-    if d.get("cle_live"):
-        etat = "clé de démarrage Linux : non utilisable ici"
-    elif d.get("lecture_seule"):
-        etat = "lecture seule : impossible d'y copier"
-    elif d.get("libre") is not None:
-        etat = f"{taille_humaine(d['libre'])} libres"
-    else:
-        etat = "pas encore ouvert : KareDiag l'ouvrira"
-    details = [etat]
-    if d["etiquette"] and not d["systeme"]:
-        details.append(f"nom : {d['etiquette']}")
-    if d["serie"] and not d["systeme"]:
-        details.append(f"S/N {d['serie']}")
-    return titre + "\n      " + "   •   ".join(details)
-
-
-def dossier_date(point, prefixe):
-    """Dossier du jour, encore inexistant ou vide, sur la destination."""
-    base = os.path.join(point, f"{prefixe}_{datetime.now().strftime('%Y-%m-%d')}")
-    chemin, indice = base, 2
-    while os.path.lexists(chemin):
-        try:
-            if not os.listdir(chemin):
-                break
-        except OSError:
-            pass
-        chemin = f"{base}_{indice}"
-        indice += 1
-    return chemin
-
-
-def ouvrir_disque(d):
-    """Monte la destination et renvoie (point de montage, erreur).
-
-    D'abord comme le ferait le gestionnaire de fichiers (udisks, au nom de
-    l'utilisateur) ; à défaut, montage direct dans /media/<utilisateur>.
-    """
-    point = point_montage_de(d["dev"])
-    if point:
-        return point, None
-    nom = nom_utilisateur_original()
-    erreur = "udisksctl introuvable"
-    if shutil.which("udisksctl"):
-        commande = ["udisksctl", "mount", "-b", d["dev"]]
-        if est_root():
-            commande.append("--no-user-interaction")
-            if nom and nom != "root" and shutil.which("runuser"):
-                commande = ["runuser", "-u", nom, "--"] + commande
-        res = subprocess.run(commande, capture_output=True, text=True, timeout=60)
-        point = point_montage_de(d["dev"])
-        if point:
-            return point, None
-        erreur = (res.stderr or res.stdout).strip()
-    if not est_root() or not nom:
-        return None, erreur
-    cible = uid_proprietaire_original() or (0, 0)
-    nom_dossier = re.sub(r"[^\w.-]", "_", d["etiquette"]) or os.path.basename(d["dev"])
-    base = os.path.join("/media", nom, nom_dossier)
-    point, indice = base, 1
-    while os.path.ismount(point) or (os.path.isdir(point) and os.listdir(point)):
-        point, indice = f"{base}{indice}", indice + 1
-    os.makedirs(point, exist_ok=True)
-    # nosuid,nodev comme udisks : un disque inconnu ne doit pas pouvoir
-    # apporter un programme qui s'exécuterait en administrateur.
-    options = "nosuid,nodev"
-    if d["fstype"] in ("ntfs", "vfat", "exfat"):
-        options += f",uid={cible[0]},gid={cible[1]}"
-    res = subprocess.run(["mount", "-o", options, d["dev"], point], capture_output=True, text=True, timeout=60)
-    if res.returncode != 0:
-        with contextlib.suppress(OSError):
-            os.rmdir(point)
-        return None, (res.stderr or erreur).strip()
-    return point, None
-
-
-def creer_dossier_destination(chemin):
-    """Crée le dossier du jour, au nom de l'utilisateur d'origine."""
-    os.makedirs(chemin, exist_ok=True)
-    rendre_proprietaire(chemin)
-
-
-def demonter_orphelins(fichier="/proc/mounts"):
-    """Retire de /media les montages d'un disque débranché : sinon l'ancien
-    dossier, mort, resterait à côté du nouveau."""
-    if not est_root():
-        return
-    try:
-        with open(fichier, encoding="utf-8") as f:
-            lignes = [ligne.split() for ligne in f]
-    except OSError:
-        return
-    for champs in lignes:
-        if (len(champs) > 1 and champs[0].startswith("/dev/")
-                and champs[1].startswith(("/media/", "/run/media/"))
-                and not os.path.exists(champs[0])):
-            point = champs[1].replace("\\040", " ")
-            subprocess.run(["umount", "-l", point], capture_output=True, text=True)
 
 
 STYLE_DIALOGUE = """
