@@ -34,7 +34,6 @@ import mmap
 import tempfile
 import traceback
 import unicodedata
-import pwd
 import time
 import queue
 from datetime import datetime
@@ -57,12 +56,25 @@ from PyQt5.QtGui import (QColor, QBrush, QIcon, QPixmap, QPainter, QPen,
 if os.geteuid() == 0:
     sys.dont_write_bytecode = True
 try:
+    from kdiag.commun import (
+        COULEUR_AVERTISSEMENT_JOURNAL, distro_detectee, duree_lisible,
+        est_session_live, html_ligne_avertissement, limiter_lignes,
+        lire_entier_fichier, lire_texte_fichier, nettoyer_sortie_terminal,
+        priorite_basse, taille_humaine
+    )
     from kdiag.securite import (
         demonter_chemin, demonter_destination, destination_occupee,
         device_contient_systeme, disques_du_chemin, disques_sous_jacents,
         disques_support_live, est_root, liste_points_montage,
-        peripherique_de_sortie_findmnt, point_montage_de, points_montage_proteges,
-        prefixe_privilege
+        peripherique_de_sortie_findmnt, point_montage_de,
+        points_montage_proteges, prefixe_privilege
+    )
+    from kdiag.utilisateur import (
+        HISTORY_DIR, bureau_utilisateur, disques_dans_media,
+        dossier_cree_par_dialogue, ecrire_json_atomique,
+        en_tant_qu_utilisateur_original, nom_utilisateur_original,
+        ouvrir_dossier_utilisateur, rendre_dossier_historique_a_utilisateur,
+        rendre_proprietaire, uid_proprietaire_original
     )
 except ImportError as e:
     sys.exit(f"KareDiag est incomplet ({e}).\n"
@@ -218,27 +230,7 @@ class BoutonsEnFrancais(QTranslator):
         return self.TEXTES.get(texte)
 
 
-def priorite_basse():
-    """Préfixe des travaux lourds : processeur et disque sont cédés en
-    priorité au bureau (souris, clavier, navigateur...)."""
-    prefixe = []
-    if shutil.which("nice"):
-        prefixe += ["nice", "-n", "19"]
-    if shutil.which("ionice"):
-        prefixe += ["ionice", "-c", "3"]
-    return prefixe
-
-
 MAX_LIGNES_JOURNAL = 5000
-MAX_LIGNES_PAR_AFFICHAGE = 200
-
-
-def limiter_lignes(lignes, maximum=MAX_LIGNES_PAR_AFFICHAGE):
-    """Garde les dernières lignes d'un lot, en signalant celles omises."""
-    if len(lignes) <= maximum:
-        return list(lignes)
-    omises = len(lignes) - maximum
-    return [f"... ({omises} lignes omises)"] + list(lignes[-maximum:])
 
 
 def elaguer_journal(zone_texte):
@@ -289,119 +281,6 @@ class TamponJournal(QObject):
 # ============================================================
 
 
-
-def uid_proprietaire_original():
-    """(uid, gid) de l'utilisateur d'origine, avant l'élévation pkexec/sudo.
-
-    Renvoie None si l'identifiant est absent ou inconnu (contexte de test,
-    lancement direct en root...).
-    """
-    valeur = os.environ.get("PKEXEC_UID") or os.environ.get("SUDO_UID") or ""
-    try:
-        uid = int(valeur)
-    except ValueError:
-        return None
-    try:
-        return (uid, pwd.getpwuid(uid).pw_gid)
-    except KeyError:
-        return None
-
-
-def rendre_proprietaire(chemin, log_fn=None):
-    """Rend un fichier, un dossier (récursif) ou une liste de chemins à
-    l'utilisateur d'origine.
-
-    KareDiag et les outils qu'il lance tournent en root : tout ce qu'ils
-    créent dans l'espace de l'utilisateur (sorties PhotoRec, journal
-    ddrescue, images clonées, copies du sauvetage, exports divers) lui
-    appartiendrait sinon, et il ne pourrait ni les lire, ni les déplacer,
-    ni les supprimer. Sans effet si KareDiag ne tourne pas élevé ou si
-    l'utilisateur d'origine est introuvable ; les échecs sont seulement
-    journalisés (l'opération reste réussie).
-    """
-    if not est_root():
-        return
-    cible = uid_proprietaire_original()
-    if cible is None:
-        if log_fn:
-            log_fn("Utilisateur d'origine inconnu (PKEXEC_UID absent) : "
-                   "fichiers laissés en propriété de root.")
-        return
-    uid, gid = cible
-    chemins = [chemin] if isinstance(chemin, str) else list(chemin)
-    args = ["chown", "-R", f"{uid}:{gid}", "--"] + chemins
-    try:
-        resultat = subprocess.run(args, capture_output=True, text=True)
-        if resultat.returncode == 0:
-            if log_fn:
-                log_fn(f"Fichiers rendus à l'utilisateur d'origine (uid {uid}).")
-        elif log_fn:
-            log_fn("chown a échoué : "
-                   + (resultat.stderr.strip() or f"code retour {resultat.returncode}"))
-    except OSError as e:
-        if log_fn:
-            log_fn(f"chown impossible : {e}")
-
-
-@contextlib.contextmanager
-def en_tant_qu_utilisateur_original():
-    """Abandonne temporairement les droits root pour écrire chez l'utilisateur.
-
-    KareDiag tourne en root (pkexec). Écrit en root dans le dossier
-    personnel, un fichier suit les liens symboliques : un programme
-    malveillant de l'utilisateur pourrait y placer un lien vers un fichier
-    système, qui serait alors écrasé. Dans ce bloc, le processus agit avec
-    l'identité de l'utilisateur d'origine : ses fichiers lui appartiennent
-    dès leur création, et un lien piégé donne « Permission refusée ».
-
-    Sans effet si KareDiag n'est pas root ou si l'utilisateur d'origine est
-    inconnu (ou est root lui-même). Les droits root sont toujours restaurés
-    en sortie, même en cas d'erreur.
-    """
-    cible = uid_proprietaire_original() if est_root() else None
-    if cible is None or cible[0] == 0:
-        yield
-        return
-    uid, gid = cible
-    anciens_groupes = os.getgroups()
-    try:
-        os.initgroups(pwd.getpwuid(uid).pw_name, gid)
-        os.setegid(gid)
-        os.seteuid(uid)
-    except BaseException:
-        # Abandon incomplet : on revient à root, puis on signale l'échec.
-        os.seteuid(0)
-        os.setegid(0)
-        os.setgroups(anciens_groupes)
-        raise
-    try:
-        yield
-    finally:
-        os.seteuid(0)
-        os.setegid(0)
-        os.setgroups(anciens_groupes)
-
-
-def dossier_cree_par_dialogue(chemin, instant_avant):
-    """True si chemin est un dossier apparu depuis instant_avant — signature
-    typique d'un dossier créé par le dialogue de sélection pendant qu'il
-    était ouvert. Marge de 2 s pour la granularité des horodatages du
-    système de fichiers ; un faux positif est sans conséquence (rendre à
-    l'utilisateur un dossier qui lui appartient déjà)."""
-    try:
-        return os.path.isdir(chemin) and os.stat(chemin).st_ctime >= instant_avant - 2
-    except OSError:
-        return False
-
-
-def nom_utilisateur_original():
-    cible = uid_proprietaire_original()
-    try:
-        return pwd.getpwuid(cible[0] if cible else os.getuid()).pw_name
-    except KeyError:
-        return None
-
-
 CATEGORIES_RECUPERATION = (
     ("photos", {"jpg", "jpeg", "png", "gif", "bmp", "tif", "tiff", "heic", "webp", "raw",
                 "cr2", "cr3", "nef", "arw", "dng", "orf", "rw2", "psd"}),
@@ -433,47 +312,6 @@ def texte_bilan_recuperation(bilan):
     """« 2 104 photos • 812 documents • 496 autres » (familles vides omises)."""
     return " • ".join(f"{nombre:,} {famille if nombre > 1 else famille[:-1]}".replace(",", " ")
                       for famille, nombre in bilan.items() if nombre)
-
-
-def ouvrir_dossier_utilisateur(chemin):
-    """Ouvre un dossier dans le gestionnaire de fichiers de l'utilisateur,
-    jamais en administrateur. Renvoie faux si ce n'est pas possible."""
-    if not shutil.which("xdg-open"):
-        return False
-    commande = ["xdg-open", chemin]
-    if est_root():
-        cible = uid_proprietaire_original()
-        nom = nom_utilisateur_original()
-        if not cible or not nom or nom == "root" or not shutil.which("runuser"):
-            return False
-        environnement = [f"{v}={os.environ[v]}" for v in
-                         ("DISPLAY", "XAUTHORITY", "WAYLAND_DISPLAY") if os.environ.get(v)]
-        session = f"/run/user/{cible[0]}"
-        environnement += [f"XDG_RUNTIME_DIR={session}",
-                          f"DBUS_SESSION_BUS_ADDRESS=unix:path={session}/bus",
-                          f"HOME={pwd.getpwuid(cible[0]).pw_dir}"]
-        commande = ["runuser", "-u", nom, "--", "env"] + environnement + commande
-    try:
-        subprocess.Popen(commande, start_new_session=True, stdin=subprocess.DEVNULL,
-                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-        return True
-    except OSError:
-        return False
-
-
-def disques_dans_media(racines=None):
-    """Points de montage des disques branchés (/media/<nom>/..., /run/media)."""
-    if racines is None:
-        nom = nom_utilisateur_original()
-        racines = [os.path.join(r, nom) for r in ("/media", "/run/media")] if nom else []
-    points = []
-    for racine in racines:
-        try:
-            points += [os.path.join(racine, n) for n in sorted(os.listdir(racine))
-                       if os.path.ismount(os.path.join(racine, n))]
-        except OSError:
-            continue
-    return points
 
 
 def choisir_dossier(parent, titre, dossier_initial, log_fn=None):
@@ -534,30 +372,6 @@ def elevation_refusee(code):
     administrateur elle-même (plantage, erreur fatale déjà affichée) :
     on ne rouvre alors pas une seconde fenêtre par-dessus."""
     return code in CODES_PKEXEC_ELEVATION_REFUSEE
-
-
-def bureau_utilisateur():
-    """Chemin du bureau de l'utilisateur (Desktop ou Bureau), sinon HOME."""
-    return os.path.expanduser(
-        next((p for p in ["~/Desktop", "~/Bureau"]
-              if os.path.isdir(os.path.expanduser(p))), "~")
-    )
-
-
-def distro_detectee(chemin="/etc/os-release"):
-    """Nom de la distribution linux détectée, lu depuis /etc/os-release
-    (champ PRETTY_NAME, sinon NAME). Repli : « Linux » si non détectable."""
-    try:
-        with open(chemin, encoding="utf-8") as f:
-            paires = {}
-            for ligne in f:
-                if "=" in ligne:
-                    cle, valeur = ligne.split("=", 1)
-                    paires[cle.strip()] = valeur.strip()
-        nom = paires.get("PRETTY_NAME") or paires.get("NAME") or ""
-        return nom.strip().strip('"') or "Linux"
-    except Exception:
-        return "Linux"
 
 
 class RapportWindow(QDialog):
@@ -1383,22 +1197,6 @@ MOTIF_BENIN_NOYAU = re.compile(
     r"\bnvme\d+\s*:.*shutdown timeout set to \d+ seconds", re.IGNORECASE)
 
 
-def est_session_live():
-    """Détecte une session Live ISO (MX Linux, Zorin OS ou Mint sur clé USB...)
-    via les répertoires de montage d'initramfs ou la ligne de commande noyau."""
-    for marqueur in ("/run/live", "/run/casper", "/run/initramfs/live", "/run/miso"):
-        if os.path.isdir(marqueur):
-            return True
-    if os.path.ismount("/live/boot-dev") or os.path.ismount("/live/linux"):
-        return True  # antiX, MX Linux
-    try:
-        with open("/proc/cmdline", "r", encoding="utf-8") as f:
-            cmdline = f.read().lower()
-    except OSError:
-        return False
-    return "boot=live" in cmdline or "boot=casper" in cmdline
-
-
 def unite_faux_positif_live(nom_unite):
     """Un service est un faux positif Live ISO (casper-mdcheck, live-boot...)
     si son nom commence par un des préfixes connus des outils de session live."""
@@ -1739,19 +1537,6 @@ class KAlertesWindow(QDialog):
 # KareDiag - Zone 15 : utilitaires capteurs (hwmon), vitesses
 # CPU et charge — lecture directe, sans privilèges
 # ============================================================
-def lire_texte_fichier(chemin):
-    try:
-        with open(chemin, "r", encoding="utf-8") as f:
-            return f.read().strip()
-    except Exception:
-        return ""
-
-
-def lire_entier_fichier(chemin, diviseur=1):
-    try:
-        return int(lire_texte_fichier(chemin)) / diviseur
-    except (ValueError, OSError):
-        return None
 
 
 def capteur_etat(alarme, ratio):
@@ -2443,7 +2228,6 @@ class KCapteursWindow(DialogueAvecNettoyage):
 # KareDiag - Audit global : score de santé, recommandations,
 # export HTML, historique (portage corrigé d'OmniAudit)
 # ============================================================
-HISTORY_DIR = os.path.expanduser("~/.karediag")
 HISTORY_FILE = os.path.join(HISTORY_DIR, "audit_history.json")
 
 
@@ -2744,30 +2528,6 @@ def audit_analyser(hw, sw):
     return {"score": score, "recommendations": recs}
 
 
-def ecrire_json_atomique(chemin, donnees):
-    """Écrit un fichier JSON sans jamais le laisser à moitié écrit.
-
-    On écrit d'abord dans un fichier temporaire du même dossier, puis on
-    le renomme d'un coup : une coupure de courant ou un plantage pendant
-    l'écriture laisse l'ancien fichier intact au lieu de le corrompre.
-    """
-    dossier = os.path.dirname(chemin) or "."
-    fd, tmp = tempfile.mkstemp(dir=dossier, prefix=".tmp_", suffix=".json")
-    try:
-        with os.fdopen(fd, "w", encoding="utf-8") as f:
-            json.dump(donnees, f, indent=2, ensure_ascii=False)
-            f.flush()
-            os.fsync(f.fileno())
-        os.chmod(tmp, 0o644)
-        os.replace(tmp, chemin)
-    except BaseException:
-        try:
-            os.remove(tmp)
-        except OSError:
-            pass
-        raise
-
-
 def audit_lire_historique():
     """Renvoie (liste, lisible).
 
@@ -2878,34 +2638,6 @@ def audit_mettre_de_cote_historique():
     try:
         with en_tant_qu_utilisateur_original():
             os.replace(HISTORY_FILE, f"{HISTORY_FILE}.corrompu-{horodatage}")
-    except OSError:
-        pass
-
-
-def rendre_dossier_historique_a_utilisateur():
-    """Rend à l'utilisateur ~/.karediag s'il appartient à root.
-
-    Les versions précédentes créaient ce dossier en root : l'utilisateur
-    ne pouvait plus y écrire hors élévation. Le parcours se fait par
-    descripteurs de fichiers, sans jamais suivre un lien symbolique :
-    un lien piégé est changé lui-même, jamais sa cible.
-    """
-    cible = uid_proprietaire_original() if est_root() else None
-    if cible is None or cible[0] == 0:
-        return
-    uid, gid = cible
-    try:
-        for _, _, _, fd_dossier in os.fwalk(HISTORY_DIR, follow_symlinks=False):
-            if os.fstat(fd_dossier).st_uid == 0:
-                os.chown(fd_dossier, uid, gid)
-            for nom in os.listdir(fd_dossier):
-                try:
-                    if os.stat(nom, dir_fd=fd_dossier,
-                               follow_symlinks=False).st_uid == 0:
-                        os.chown(nom, uid, gid, dir_fd=fd_dossier,
-                                 follow_symlinks=False)
-                except OSError:
-                    pass
     except OSError:
         pass
 
@@ -3186,7 +2918,6 @@ def disque_parent(chemin_bloc):
         return None
 
 
-
 # ============================================================
 # KareDiag - Journal ddrescue (Zone 4) : reprise d'un clonage interrompu
 # ddrescue sait reprendre là où il s'est arrêté, à condition de retrouver
@@ -3198,26 +2929,6 @@ def disque_parent(chemin_bloc):
 # étape dure couramment 20 s : un délai trop court fait perdre la progression
 # depuis le dernier enregistrement du journal.
 DELAI_ARRET_DDRESCUE_MS = 60000
-
-COULEUR_AVERTISSEMENT_JOURNAL = "#f5a623"  # orange : attire l'œil sans effrayer
-
-
-def html_ligne_avertissement(message):
-    """Ligne de journal en orange et en gras (l'échappement HTML protège
-    contre un message contenant « < » ou « & »)."""
-    texte = (message.replace("&", "&amp;").replace("<", "&lt;")
-             .replace(">", "&gt;"))
-    return (f'<span style="color:{COULEUR_AVERTISSEMENT_JOURNAL}; '
-            f'font-weight:bold;">{texte}</span>')
-
-
-def nettoyer_sortie_terminal(texte):
-    """Retire les séquences d'écran des outils en mode texte (ddrescue,
-    PhotoRec) : déplacement du curseur, couleurs, effacement. Dans un
-    simple journal, elles s'affichent comme « [A[A » ou « [39;49m »."""
-    texte = re.sub(r"\x1b\[[0-?]*[ -/]*[@-~]", "", texte)
-    texte = re.sub(r"\x1b[()][A-Za-z0-9]|\x1b[=>78]", "", texte)
-    return re.sub(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]", "", texte)
 
 
 DOSSIER_CLONAGES = os.path.join(HISTORY_DIR, "clonages")
@@ -3633,7 +3344,6 @@ def copier_fichier_par_blocs(source, cible, doit_arreter=None, apres_bloc=None,
     return True
 
 
-
 # ============================================================
 # KareDiag - Zone 17 : Sauvetage de documents (helpers purs)
 # Recherche par formats et copie vers un disque annexe pour
@@ -3762,19 +3472,6 @@ def nom_destination_unique(chemin):
     while os.path.exists(f"{base}_{indice}{ext}"):
         indice += 1
     return f"{base}_{indice}{ext}"
-
-
-def taille_humaine(nb_octets):
-    """Taille lisible : 512110 -> '500.1 Ko', 2147483648 -> '2.0 Go'."""
-    if nb_octets is None:
-        return "?"
-    nb = float(nb_octets)
-    if nb < 1024:
-        return f"{int(nb)} o"
-    for unite in ("Ko", "Mo", "Go", "To"):
-        nb /= 1024.0
-        if nb < 1024 or unite == "To":
-            return f"{nb:.1f} {unite}"
 
 
 def construire_args_recherche(racine, extensions, exclure_systeme=True,
@@ -3948,7 +3645,6 @@ def cibles_montables(blocs):
             if b["fstype"].lower() not in FSTYPES_NON_MONTABLES:
                 cibles.append(b)
     return cibles
-
 
 
 # ============================================================
@@ -7527,17 +7223,6 @@ def lire_sante_smart(disque):
     except ValueError:
         donnees = {}
     return donnees, rapport
-
-
-def duree_lisible(secondes):
-    """3 h 05 min, 12 min 30 s, 45 s."""
-    minutes, sec = divmod(max(0, int(secondes)), 60)
-    heures, minutes = divmod(minutes, 60)
-    if heures:
-        return f"{heures} h {minutes:02d} min"
-    if minutes:
-        return f"{minutes} min {sec:02d} s"
-    return f"{sec} s"
 
 
 def texte_suivi_smart(test, maintenant):

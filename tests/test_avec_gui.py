@@ -7,8 +7,11 @@ Lancés par la CI ; à la main : python3 tests/test_avec_gui.py
 """
 
 import contextlib
+import importlib
 import json
 import os
+import pkgutil
+import pwd
 import subprocess
 import sys
 import tempfile
@@ -30,9 +33,11 @@ except ImportError:
 
 import karediag as kd  # noqa: E402
 
+import kdiag  # noqa: E402
 from kdiag import securite  # noqa: E402
 
-MODULES = (kd, securite)
+MODULES = [kd] + [importlib.import_module("kdiag." + m.name)
+                  for m in pkgutil.iter_modules(kdiag.__path__)]
 
 
 @contextlib.contextmanager
@@ -375,7 +380,7 @@ class TestBilanPhotoRec(unittest.TestCase):
                 simuler("est_root", lambda: True), \
                 simuler("uid_proprietaire_original", lambda: (1000, 1000)), \
                 simuler("nom_utilisateur_original", lambda: "olivier"), \
-                mock.patch.object(kd.pwd, "getpwuid",
+                mock.patch.object(pwd, "getpwuid",
                                   lambda u: mock.Mock(pw_dir="/home/olivier")), \
                 mock.patch.object(kd.subprocess, "Popen",
                                   lambda c, **k: lances.append(c)):

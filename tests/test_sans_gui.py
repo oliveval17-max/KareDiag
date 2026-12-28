@@ -83,13 +83,15 @@ class TestCompilation(unittest.TestCase):
                     for nom in noms:
                         self.assertEqual(vus.setdefault(nom, chemin), chemin, nom)
 
-    def test_module_de_securite_sans_interface(self):
-        """Il doit s'importer sans PyQt5, et ne rien demander à karediag.py."""
-        code = ("import sys; sys.modules['PyQt5'] = None; "
-                "import kdiag.securite; assert 'karediag' not in sys.modules")
-        r = subprocess.run([sys.executable, "-B", "-c", code], cwd=RACINE,
-                           capture_output=True, text=True)
-        self.assertEqual(r.returncode, 0, r.stderr)
+    def test_modules_sans_interface(self):
+        """Chacun s'importe seul, sans PyQt5 ni karediag.py."""
+        for chemin in MODULES[1:]:
+            nom = "kdiag." + os.path.basename(chemin)[:-3]
+            code = ("import sys; sys.modules['PyQt5'] = None; "
+                    f"import {nom}; assert 'karediag' not in sys.modules")
+            r = subprocess.run([sys.executable, "-B", "-c", code], cwd=RACINE,
+                               capture_output=True, text=True)
+            self.assertEqual(r.returncode, 0, nom + " : " + r.stderr)
 
     def test_compile_generer_icone(self):
         py_compile.compile(
