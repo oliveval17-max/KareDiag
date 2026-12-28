@@ -352,6 +352,8 @@ Seulement si vous avez un disque **avec des secteurs illisibles** : clonez-le
 vers une image ou un disque de test. **Attendu** : « Clonage terminé, mais
 incomplet » en orange, la quantité perdue, et le conseil de garder l'original.
 Avec un disque sain : « Clonage terminé avec succès », comme avant.
+Relancez ensuite le même clonage incomplet. **Attendu** : « Clonage déjà
+terminé, mais incomplet » ; « Garder la copie » ne modifie rien.
 
 ### H2. Fermeture pendant un clonage (Zone 4)
 1. Lancez un clonage vers un disque **USB lent**, puis fermez la fenêtre par la

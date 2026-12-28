@@ -3508,7 +3508,10 @@ def ecrire_empreinte_clonage(journal, empreinte):
 
 
 def analyser_journal_ddrescue(texte):
-    """Résume un journal ddrescue : {"recupere": octets, "total": octets}.
+    """Résume un journal ddrescue : {"recupere", "total", "restant"} en octets.
+
+    « restant » compte ce que ddrescue n'a pas fini d'essayer ; les zones
+    déclarées illisibles (« - ») n'en font pas partie.
 
     Format : commentaires « # », puis une ligne d'état courant, puis des
     lignes « position taille statut » (statut « + » = récupéré). Renvoie
@@ -3516,7 +3519,7 @@ def analyser_journal_ddrescue(texte):
     """
     lignes = [l.strip() for l in texte.splitlines()
               if l.strip() and not l.lstrip().startswith("#")]
-    recupere = total = 0
+    recupere = total = restant = 0
     for ligne in lignes[1:]:  # la 1re ligne est l'état courant
         champs = ligne.split()
         if len(champs) < 3 or len(champs[2]) != 1 or champs[2] not in "?*/-+":
@@ -3528,9 +3531,11 @@ def analyser_journal_ddrescue(texte):
         total += taille
         if champs[2] == "+":
             recupere += taille
+        elif champs[2] != "-":
+            restant += taille
     if total <= 0:
         return None
-    return {"recupere": recupere, "total": total}
+    return {"recupere": recupere, "total": total, "restant": restant}
 
 
 def bilan_clonage(etat):
@@ -3561,6 +3566,8 @@ def decision_reprise(etat, image_existe, destination_fichier):
 
     "neuf"             : pas de journal exploitable, clonage normal
     "reprise_possible" : clonage interrompu, on peut le reprendre
+    "incomplet"        : clonage allé au bout, il ne manque que des zones
+                         illisibles : reprendre ne relirait rien
     "termine"          : le clonage précédent était complet : on repart à neuf
     "journal_orphelin" : le journal existe mais l'image a disparu : inutilisable
                          (ddrescue croirait les données déjà copiées)
@@ -3571,6 +3578,8 @@ def decision_reprise(etat, image_existe, destination_fichier):
         return "journal_orphelin"
     if etat["recupere"] >= etat["total"]:
         return "termine"
+    if etat.get("restant") == 0:
+        return "incomplet"
     return "reprise_possible"
 
 
@@ -7144,7 +7153,32 @@ class KClonageWindow(DialogueAvecNettoyage):
                 decision = "termine"  # même traitement : on efface le journal
             else:
                 return
-        if decision in ("termine", "journal_orphelin"):
+        elif decision == "incomplet":
+            changee = source_modifiee(lire_empreinte_clonage(journal), empreinte_actuelle)
+            perdu = taille_humaine(etat["total"] - etat["recupere"])
+            boite = QMessageBox(self)
+            boite.setIcon(QMessageBox.Warning)
+            boite.setWindowTitle("Clonage déjà terminé, mais incomplet")
+            texte = (
+                f"Le clonage de {src} vers {dst} est déjà allé au bout.\n"
+                f"Il manque {perdu} sur {taille_humaine(etat['total'])} : "
+                "ces zones du disque source sont illisibles.\n\n")
+            if changee:
+                texte += ("⚠ Le début du disque source a CHANGÉ depuis : cette "
+                          "copie correspond à son ancien contenu.\n\n")
+            boite.setText(
+                texte + "Conseil : gardez cette copie et le disque d'origine.\n"
+                "Repartir de zéro EFFACE la copie actuelle ; si le disque s'est "
+                "abîmé entre-temps, la nouvelle pourrait être moins bonne.")
+            bouton_garder = boite.addButton("Garder la copie", QMessageBox.RejectRole)
+            bouton_zero = boite.addButton("Repartir de zéro", QMessageBox.DestructiveRole)
+            boite.setDefaultButton(bouton_garder)
+            boite.setEscapeButton(bouton_garder)
+            boite.exec_()
+            if boite.clickedButton() is not bouton_zero:
+                self.logg("Copie existante conservée : rien n'a été modifié.")
+                return
+        if decision in ("termine", "incomplet", "journal_orphelin"):
             erreur = supprimer_journal_clonage(journal)
             if erreur:
                 QMessageBox.critical(

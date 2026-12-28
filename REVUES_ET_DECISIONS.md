@@ -5,7 +5,7 @@ Base examinée : v8.8.10, commit `5058a19`. Ouvert le 27/12/2026.
 
 | Point | Résultat |
 |---|---|
-| B1 | Corrigé. Vérifié avec ddrescue 1.27 et un journal contenant 1 Mo marqué illisible. Un journal illisible n'est plus un succès non plus. |
+| B1 | Corrigé. Vérifié avec ddrescue 1.27 et un journal contenant 1 Mo marqué illisible. Un journal illisible n'est plus un succès non plus. Relancer un clonage incomplet ne parle plus d'« interruption » : garder la copie (par défaut) ou repartir de zéro. |
 | B2 | Corrigé. Vérifié sur un btrfs RAID1 monté (loop) : refus, et aucune erreur au `scrub`. RAID, LVM et ZFS **non testés** (indisponibles dans l'environnement de test). |
 | B3 | Corrigé, vérifié sur un vrai montage « Mes données ». Troisième lecture brute de `lsblk` corrigée en Zone 5 (`KOutilsDisquesWindow.point_montage`). |
 | B4 | Reproduit puis corrigé : un outil mettant 3,5 s à écrire son journal était tué par l'ancien délai de 3 s. |

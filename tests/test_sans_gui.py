@@ -862,6 +862,16 @@ class TestJournalDdrescue(unittest.TestCase):
         self.assertIn("99.99 %", avis)
         self.assertIn("ne peut pas", f(None))  # journal illisible
 
+    def test_clonage_incomplet_n_est_pas_interrompu(self):
+        analyser = self.kd.env["analyser_journal_ddrescue"]
+        f = self.kd.env["decision_reprise"]
+        debut = "0x0 + 1\n0x0 0x700000 +\n0x700000 0x80000 -\n0x780000 0x80000 "
+        self.assertEqual(f(analyser(debut + "-\n"), True, True), "incomplet")
+        for statut in "?*/":  # ddrescue a encore des essais à faire
+            self.assertEqual(f(analyser(debut + statut + "\n"), True, True),
+                             "reprise_possible", statut)
+        self.assertEqual(f(analyser(debut + "-\n"), False, True), "journal_orphelin")
+
     def test_analyse_du_journal(self):
         etat = self.kd.env["analyser_journal_ddrescue"](JOURNAL_EXEMPLE)
         self.assertEqual(etat["recupere"], 0x30000000)

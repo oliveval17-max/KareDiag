@@ -1320,6 +1320,44 @@ class TestClonage(unittest.TestCase):
             self.assertTrue(self.f.close())
         self.assertIsNone(self.f.process)
 
+    def test_relance_d_un_clonage_incomplet(self):
+        """ddrescue n'est pas lancé (start simulé) : on teste le dialogue."""
+        source, image = (os.path.join(self.d, n) for n in ("s", "copie.img"))
+        for chemin in (source, image):
+            with open(chemin, "wb") as h:
+                h.truncate(8 * 1024 * 1024)
+        f = self.f
+        f.combo_mode.setCurrentText("Disque → Image (.img)")
+        f.combo_source.clear()
+        f.combo_source.addItem("factice", source)
+        f.txt_image_dest.setText(image)
+        bloc = {"nom": source, "taille": 8 * 1024 * 1024,
+                "type": "disk", "affichage": "factice"}
+        contenu = "0x0 + 1\n0x0 0x700000 +\n0x700000 0x100000 -\n"
+        textes = []
+        for choix, lances in (("Garder la copie", 0), ("Repartir de zéro", 1)):
+            with open(self.journal, "w") as h:
+                h.write(contenu)
+            with mock.patch.object(kd, "lister_blocs", lambda: [bloc]), \
+                    mock.patch.object(kd.shutil, "which", lambda n: "/bin/" + n), \
+                    mock.patch.object(kd, "disques_du_chemin",
+                                      lambda c: {"src" if c == source else "dst"}), \
+                    mock.patch.object(kd, "preparer_journal_clonage",
+                                      lambda *a: (self.journal, None)), \
+                    mock.patch.object(QMessageBox, "exec_",
+                                      lambda b: textes.append(b.text())), \
+                    mock.patch.object(QMessageBox, "clickedButton", lambda b, c=choix: next(
+                        x for x in b.buttons() if x.text() == c)), \
+                    mock.patch.object(kd.QProcess, "start") as start, \
+                    mock.patch.object(QMessageBox, "question", return_value=QMessageBox.Yes):
+                f.lancer_clonage()
+            self.assertEqual(start.call_count, lances)
+            self.assertEqual(os.path.exists(image), not lances)
+            self.assertEqual(os.path.exists(self.journal), not lances)
+            self.assertIn("1.0 Mo", textes[-1])
+            self.assertNotIn("interrompu", textes[-1])
+        f.process = None
+
     def test_destination_occupee_rien_n_est_ecrit(self):
         source = os.path.join(self.d, "s.img")
         with open(source, "wb") as h:
