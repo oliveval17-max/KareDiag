@@ -14,7 +14,11 @@
 #
 # You should have received a copy of the GNU General Public License
 # along with this program. If not, see <https://www.gnu.org/licenses/>.
-"""Lecture SMART et explication en clair (Zones 5 et 14)."""
+"""Lecture SMART et explication en clair (Zones 5 et 14).
+
+Un test SMART tourne dans le disque lui-même : KareDiag ne fait que
+l'interroger. Chaque disque a donc son propre suivi.
+"""
 
 import json
 import re

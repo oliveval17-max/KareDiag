@@ -297,9 +297,8 @@ class TestRechercheSauvetage(unittest.TestCase):
         self.assertEqual([b["nom"] for b in f(blocs)], ["/dev/sdc", "/dev/sdg1"])
 
     def test_lsblk_demande_la_colonne_fstype(self):
-        with open(MODULE, encoding="utf-8") as fh:
-            source = fh.read()
-        self.assertIn("MOUNTPOINT,FSTYPE", source)
+        self.assertIn("MOUNTPOINT,FSTYPE",
+                      ast.unparse(symbole(self.kd.arbre, "lister_blocs")))
 
 
 class TestProtectionDisques(unittest.TestCase):

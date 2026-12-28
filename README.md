@@ -33,7 +33,7 @@ KareDiag s'adresse au **grand public amateur** : quelqu'un qui veut tenter de r�
 - Un disque monté via un adaptateur USB n'expose pas toujours son état SMART : la lecture peut alors être « inconnue ».
 
 **Limites techniques connues.**
-- Presque tout le code est encore dans **un seul fichier** (~9 700 lignes). Son découpage en modules est en cours : les fonctions de sécurité sont dans `kdiag/securite.py`.
+- Les fenêtres sont encore toutes dans **un seul fichier** (`karediag.py`, ~6 900 lignes). Le reste du code est déjà découpé en modules dans `kdiag`.
 - Pendant une opération à ne pas interrompre (formatage, suppression de partitions, lecture SMART…), la fenêtre reste affichée mais **ignore volontairement les clics et la fermeture**.
 - Le formatage n'affiche pas de pourcentage : sa durée n'est pas prévisible.
 - L'interface utilise **PyQt5**. Un passage à PyQt6 est envisagé à long terme.
@@ -183,8 +183,14 @@ Rechargez KareDiag : la Zone 15 remonte températures, ventilateurs et tensions.
 
 ## 🛠️ Développement
 
-- `karediag.py` (~9 700 lignes, PyQt5, aucune autre dépendance Python) et le dossier `kdiag` :
-  - `kdiag/securite.py` : disques à ne jamais effacer, démontage, destination occupée. Sans interface, testable seul.
+- `karediag.py` : les fenêtres et le lancement (~6 900 lignes, PyQt5, aucune autre dépendance Python).
+- Dossier `kdiag` : tout ce qui n'a pas besoin de fenêtre, testable sans PyQt5 :
+  - `kdiag/securite.py` : disques à ne jamais effacer, démontage, destination occupée
+  - `kdiag/clonage.py` : ddrescue, journal, reprise, bilan ; `kdiag/smart.py` : santé des disques
+  - `kdiag/sauvetage.py` : recherche et copie des documents ; `kdiag/destinations.py` : choix du disque de destination
+  - `kdiag/disques.py` : identification des disques ; `kdiag/formatage.py` : formats et effacement
+  - `kdiag/capteurs.py` : Zone 15 ; `kdiag/audit.py` : audit et alertes
+  - `kdiag/utilisateur.py` : fichiers au nom de l'utilisateur ; `kdiag/commun.py` : petites fonctions partagées
 - Chaque zone est une classe `QDialog` dédiée (`KRcupWindow`, `KClonageWindow`, `KCapteursWindow`, …) ouverte depuis la fenêtre principale.
 - L'**icône et le drapeau sont dessinés en pur code** (QPainter, aucun fichier binaire embarqué) ; l'icône reproduit fidèlement le SVG de conception (écran sombre, « K » cyan, pastille verte).
 - Les privilèges : élévation unique au lancement (`elever_application` via pkexec) ou authentification à la demande (Zone 1) ; en mode élevé, l'installation du lanceur vise l'utilisateur d'origine (`PKEXEC_UID`).
@@ -198,7 +204,7 @@ Rechargez KareDiag : la Zone 15 remonte températures, ventilateurs et tensions.
 - [x] Rapport SMART en clair : verdict honnête, lexique, copie pour une IA (8.8.10)
 - [x] Opérations longues (formatage, suppression de partitions, SMART, audit, sauvetage) en **arrière-plan**, en priorité basse pour que le PC reste utilisable
 - [x] **8.8.11** — Clonage incomplet signalé, disque membre d'un btrfs multi-disques protégé, noms de disques avec espaces ou accents, fermeture pendant un clonage ; tests de l'interface en CI et avant chaque publication (détails : [REVUES_ET_DECISIONS.md](REVUES_ET_DECISIONS.md))
-- [ ] **8.9 — Découpage** de `karediag.py` en modules **seul**, à comportement identique, en commençant par les fonctions de sécurité (étape 1 faite : `kdiag/securite.py`)
+- [ ] **8.9 — Découpage** de `karediag.py` en modules **seul**, à comportement identique, en commençant par les fonctions de sécurité (étapes 1 et 2 faites : tout le code sans fenêtre est dans `kdiag` ; reste à découper les fenêtres)
 - [ ] **Version suivante — Rangement de l'interface** en trois onglets (voir ci-dessous)
 - [ ] Plus tard : attestation GitHub des paquets, avertissement au formatage ext4 en session root directe
 - [ ] Passage à **PyQt6** — maintenance à long terme

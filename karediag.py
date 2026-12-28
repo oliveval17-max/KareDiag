@@ -307,13 +307,6 @@ class TamponJournal(QObject):
         elaguer_journal(self.fenetre.log_text)
 
 
-# ============================================================
-# KareDiag - Gestion des privilèges
-# Authentification unique : l'application est élevée en root
-# une seule fois au lancement (via PolicyKit), comme GParted.
-# ============================================================
-
-
 def choisir_dossier(parent, titre, dossier_initial, log_fn=None):
     """Ouvre un dialogue de choix de dossier et renvoie le chemin choisi.
 
@@ -338,6 +331,11 @@ def choisir_dossier(parent, titre, dossier_initial, log_fn=None):
     return dossier
 
 
+# ============================================================
+# KareDiag - Gestion des privilèges
+# Authentification unique : l'application est élevée en root
+# une seule fois au lancement (via PolicyKit), comme GParted.
+# ============================================================
 def elever_application():
     """Une seule demande PolicyKit au lancement : relance KareDiag en root.
 
@@ -1190,8 +1188,6 @@ class KJournalWindow(DialogueAvecNettoyage):
 # KareDiag - Zone 13 : détection des signes d'alerte système
 # (unités en échec, erreurs noyau, OOM, surchauffe, disques saturés)
 # ============================================================
-
-
 class KAlertesWindow(QDialog):
     """Zone 13 : scan des signes d'alerte du système avec sévérité."""
     MOTIFS = [
@@ -1509,12 +1505,6 @@ class KAlertesWindow(QDialog):
 
 
 # ============================================================
-# KareDiag - Zone 15 : utilitaires capteurs (hwmon), vitesses
-# CPU et charge — lecture directe, sans privilèges
-# ============================================================
-
-
-# ============================================================
 # KareDiag - Zone 15 (fenêtre) : surveillance des capteurs et
 # vitesse du CPU en temps réel (tableau complet + export CSV)
 # ============================================================
@@ -1772,11 +1762,6 @@ class KCapteursWindow(DialogueAvecNettoyage):
         self.lbl_capteurs_etat.setStyleSheet("color: #606b7d; font-style: italic;")
 
 
-# KareDiag - Audit global : score de santé, recommandations,
-# export HTML, historique (portage corrigé d'OmniAudit)
-# ============================================================
-
-
 # ============================================================
 # KareDiag - Erreurs inattendues
 # Avec PyQt5, une exception non rattrapée dans un bouton ou un minuteur
@@ -1857,35 +1842,9 @@ def gerer_exception_non_geree(exc_type, exc, tb):
 
 
 # ============================================================
-# KareDiag - Zone 10 : comparaison de rapports d'audit
-# ============================================================
-
-
-# ============================================================
-# KareDiag - Utilitaires communs (Zones 3 et 4)
-# ============================================================
-
-
-# ============================================================
-# KareDiag - Journal ddrescue (Zone 4) : reprise d'un clonage interrompu
-# ddrescue sait reprendre là où il s'est arrêté, à condition de retrouver
-# le MÊME journal (« mapfile »). Le nom du journal est donc déterminé par
-# la source et la destination, et non plus par l'heure de lancement.
-# ============================================================
-
-
-# ============================================================
-# KareDiag - Zone 17 : Sauvetage de documents (helpers purs)
-# Recherche par formats et copie vers un disque annexe pour
-# récupérer les données d'un disque fatigué avant sa mort.
-# ============================================================
-
-
-# ============================================================
 # KareDiag - Guide de récupération de données (Zone 16)
 # Contenu HTML statique (fonction pure, testable sans Qt).
 # ============================================================
-
 def html_guide_recuperation():
     """Contenu du guide : vrai/faux du formatage, réflexes, protocole."""
     return """
@@ -3318,8 +3277,6 @@ def arreter_outil_fermeture(processus, nom, log_fn=None):
 # Un débutant pense « mon gros disque noir », pas « /media/x/KAREDIAG1 » :
 # on lui montre des disques, jamais des chemins.
 # ============================================================
-
-
 STYLE_DIALOGUE = """
     QDialog { background-color: #181a1f; }
     QLabel { color: #abb2bf; font-size: 13px; }
@@ -4850,13 +4807,6 @@ class KClonageWindow(DialogueAvecNettoyage):
             arreter_outil_fermeture(self.process, "ddrescue", log_fn=self.logg)
         if self.process_empreinte is not None:
             arreter_outil_fermeture(self.process_empreinte, "Le calcul d'empreinte", log_fn=self.logg)
-
-
-# ============================================================
-# KareDiag - Suivi des tests SMART (Zones 5 et 14)
-# Le test tourne dans le disque lui-même : KareDiag ne fait que
-# l'interroger. Chaque disque a donc son propre suivi.
-# ============================================================
 
 
 # ============================================================

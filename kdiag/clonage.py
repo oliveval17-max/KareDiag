@@ -14,7 +14,12 @@
 #
 # You should have received a copy of the GNU General Public License
 # along with this program. If not, see <https://www.gnu.org/licenses/>.
-"""Clonage avec ddrescue (Zone 4) : progression, journal, reprise, bilan."""
+"""Clonage avec ddrescue (Zone 4) : progression, journal, reprise, bilan.
+
+ddrescue sait reprendre là où il s'est arrêté, à condition de retrouver le
+MÊME journal (« mapfile »). Le nom du journal est donc déterminé par la source
+et la destination, et non par l'heure de lancement.
+"""
 
 import contextlib
 import hashlib
