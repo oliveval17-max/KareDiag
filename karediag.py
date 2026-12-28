@@ -53,7 +53,7 @@ from PyQt5.QtGui import (QColor, QBrush, QIcon, QPixmap, QPainter, QPen,
                          QFont, QPainterPath, QTextCursor)
 
 NOM_APPLICATION = "KareDiag"
-VERSION_APPLICATION = "8.8.10"
+VERSION_APPLICATION = "8.8.11"
 
 
 # ============================================================
@@ -1091,17 +1091,26 @@ class DialogueAvecNettoyage(QDialog):
     touche Échap, elle, passe par reject() → done() et laisse les outils
     (PhotoRec, ddrescue, badblocks...) tourner en tâche de fond, en root,
     dans une fenêtre devenue invisible. Les sous-classes définissent
-    nettoyer_a_la_fermeture(), qui doit pouvoir être appelée deux fois.
+    nettoyer_a_la_fermeture(), qui doit pouvoir être appelée deux fois, et
+    au besoin fermeture_autorisee(), qui peut refuser la fermeture.
     """
+
+    def fermeture_autorisee(self):
+        return True
 
     def nettoyer_a_la_fermeture(self):
         pass
 
     def done(self, resultat):
+        if not self.fermeture_autorisee():
+            return
         self.nettoyer_a_la_fermeture()
         super().done(resultat)
 
     def closeEvent(self, event):
+        if not self.fermeture_autorisee():
+            event.ignore()
+            return
         self.nettoyer_a_la_fermeture()
         event.accept()
 
@@ -3233,6 +3242,14 @@ PREFIXES_MONTAGE_LIVE = (
 )
 
 
+def decoder_lsblk(mot):
+    """Décode les \\xNN d'une sortie brute de lsblk. Chaque \\xNN est un OCTET :
+    « é » arrive en deux morceaux (\\xc3\\xa9), à réunir avant de lire l'UTF-8."""
+    return os.fsdecode(re.sub(rb"\\x([0-9a-fA-F]{2})",
+                              lambda m: bytes([int(m.group(1), 16)]),
+                              os.fsencode(mot)))
+
+
 def liste_points_montage(sortie_lsblk):
     """Décode une sortie « lsblk -rno MOUNTPOINT(S) » en liste de chemins.
 
@@ -3243,8 +3260,7 @@ def liste_points_montage(sortie_lsblk):
     points = []
     for mot in sortie_lsblk.split():
         for morceau in mot.split("\\x0a"):
-            point = re.sub(r"\\x([0-9a-fA-F]{2})",
-                           lambda m: chr(int(m.group(1), 16)), morceau)
+            point = decoder_lsblk(morceau)
             if point and point not in points:
                 points.append(point)
     return points
@@ -3492,7 +3508,10 @@ def ecrire_empreinte_clonage(journal, empreinte):
 
 
 def analyser_journal_ddrescue(texte):
-    """Résume un journal ddrescue : {"recupere": octets, "total": octets}.
+    """Résume un journal ddrescue : {"recupere", "total", "restant"} en octets.
+
+    « restant » compte ce que ddrescue n'a pas fini d'essayer ; les zones
+    déclarées illisibles (« - ») n'en font pas partie.
 
     Format : commentaires « # », puis une ligne d'état courant, puis des
     lignes « position taille statut » (statut « + » = récupéré). Renvoie
@@ -3500,7 +3519,7 @@ def analyser_journal_ddrescue(texte):
     """
     lignes = [l.strip() for l in texte.splitlines()
               if l.strip() and not l.lstrip().startswith("#")]
-    recupere = total = 0
+    recupere = total = restant = 0
     for ligne in lignes[1:]:  # la 1re ligne est l'état courant
         champs = ligne.split()
         if len(champs) < 3 or len(champs[2]) != 1 or champs[2] not in "?*/-+":
@@ -3512,9 +3531,34 @@ def analyser_journal_ddrescue(texte):
         total += taille
         if champs[2] == "+":
             recupere += taille
+        elif champs[2] != "-":
+            restant += taille
     if total <= 0:
         return None
-    return {"recupere": recupere, "total": total}
+    return {"recupere": recupere, "total": total, "restant": restant}
+
+
+def bilan_clonage(etat):
+    """Verdict d'un clonage que ddrescue a mené à son terme (fonction pure).
+
+    ddrescue renvoie le code 0 même quand des zones sont restées illisibles :
+    seul son journal dit si la copie est complète. Renvoie None si elle l'est,
+    sinon l'avertissement à afficher.
+    """
+    conseil = ("Gardez le disque d'origine : ne l'effacez pas, ne le jetez pas, "
+               "et évitez de vous en servir.")
+    if etat is None:
+        return ("Le journal de ddrescue est illisible : KareDiag ne peut pas "
+                "confirmer que la copie est complète.\n\n" + conseil)
+    perdu = etat["total"] - etat["recupere"]
+    if perdu <= 0:
+        return None
+    # Arrondi vers le bas : une copie incomplète n'est jamais « 100 % ».
+    pourcent = etat["recupere"] * 10000 // etat["total"] / 100
+    return (f"{taille_humaine(perdu)} n'ont pas pu être lus sur "
+            f"{taille_humaine(etat['total'])} ({pourcent:.2f} % récupérés).\n"
+            "Des fichiers de la copie peuvent être abîmés ou manquants.\n\n"
+            + conseil)
 
 
 def decision_reprise(etat, image_existe, destination_fichier):
@@ -3522,6 +3566,8 @@ def decision_reprise(etat, image_existe, destination_fichier):
 
     "neuf"             : pas de journal exploitable, clonage normal
     "reprise_possible" : clonage interrompu, on peut le reprendre
+    "incomplet"        : clonage allé au bout, il ne manque que des zones
+                         illisibles : reprendre ne relirait rien
     "termine"          : le clonage précédent était complet : on repart à neuf
     "journal_orphelin" : le journal existe mais l'image a disparu : inutilisable
                          (ddrescue croirait les données déjà copiées)
@@ -3532,6 +3578,8 @@ def decision_reprise(etat, image_existe, destination_fichier):
         return "journal_orphelin"
     if etat["recupere"] >= etat["total"]:
         return "termine"
+    if etat.get("restant") == 0:
+        return "incomplet"
     return "reprise_possible"
 
 
@@ -3781,6 +3829,47 @@ def demonter_chemin(chemin_part, log_fn=None):
     elif log_fn:
         log_fn(f"{chemin_part} démonté")
     return erreurs
+
+
+# Ouvre un périphérique en exclusivité, en lecture : le noyau refuse (EBUSY)
+# si le disque ou l'une de ses partitions sert encore à quelque chose. Code de
+# sortie : 0 = libre, 3 = occupé, 4 = vérification impossible.
+SCRIPT_DESTINATION_LIBRE = """
+import errno, os, sys, time
+for essai in range(3):
+    try:
+        os.close(os.open(sys.argv[1], os.O_RDONLY | os.O_EXCL))
+        sys.exit(0)
+    except OSError as e:
+        if e.errno != errno.EBUSY:
+            print(e.strerror)
+            sys.exit(4)
+    time.sleep(1)
+sys.exit(3)
+"""
+
+
+def destination_occupee(chemin):
+    """None si le noyau confirme que la destination est libre, sinon la raison.
+
+    lsblk n'affiche le montage d'un btrfs réparti sur plusieurs disques que
+    sur l'un d'eux : les autres semblent libres alors qu'ils servent. Le
+    noyau, lui, le sait. À appeler après démontage, juste avant d'écrire.
+    """
+    try:
+        res = subprocess.run(
+            prefixe_privilege() + ["python3", "-I", "-c", SCRIPT_DESTINATION_LIBRE, chemin],
+            capture_output=True, text=True, timeout=120)
+    except (OSError, subprocess.SubprocessError) as e:
+        return f"vérification impossible ({e})"
+    if res.returncode == 0:
+        return None
+    if res.returncode == 3:
+        return ("ce disque est encore utilisé par le système (volume réparti "
+                "sur plusieurs disques : btrfs, RAID, LVM, ZFS..., ou disque "
+                "chiffré ouvert)")
+    raison = (res.stdout or res.stderr).strip()
+    return f"vérification impossible ({raison or 'autorisation refusée'})"
 
 
 def points_montage_partition(chemin_part):
@@ -4176,9 +4265,8 @@ def point_montage_de(chemin_bloc):
             ["lsblk", "-rno", "MOUNTPOINT", chemin_bloc],
             capture_output=True, text=True, timeout=15
         )
-        for ligne in res.stdout.splitlines():
-            point = ligne.strip()
-            if point and point != "[SWAP]":
+        for point in liste_points_montage(res.stdout):
+            if point != "[SWAP]":
                 return point
     except Exception:
         pass
@@ -5233,10 +5321,8 @@ class KOutilsDisquesWindow(DialogueAvecNettoyage):
             res = subprocess.run(
                 ["lsblk", "-rno", "MOUNTPOINT", cible], capture_output=True, text=True
             )
-            for ligne in res.stdout.splitlines():
-                ligne = ligne.strip()
-                if ligne:
-                    return ligne
+            for point in liste_points_montage(res.stdout):
+                return point
         except Exception:
             pass
         return None
@@ -6662,6 +6748,8 @@ class KClonageWindow(DialogueAvecNettoyage):
         self.mode_empreinte = None
         self.chemin_empreinte = None
         self.chemin_reference = None
+        self.arret_demande = False
+        self.fermeture_en_cours = False
 
         self.setStyleSheet("""
             QDialog { background-color: #181a1f; }
@@ -7065,7 +7153,32 @@ class KClonageWindow(DialogueAvecNettoyage):
                 decision = "termine"  # même traitement : on efface le journal
             else:
                 return
-        if decision in ("termine", "journal_orphelin"):
+        elif decision == "incomplet":
+            changee = source_modifiee(lire_empreinte_clonage(journal), empreinte_actuelle)
+            perdu = taille_humaine(etat["total"] - etat["recupere"])
+            boite = QMessageBox(self)
+            boite.setIcon(QMessageBox.Warning)
+            boite.setWindowTitle("Clonage déjà terminé, mais incomplet")
+            texte = (
+                f"Le clonage de {src} vers {dst} est déjà allé au bout.\n"
+                f"Il manque {perdu} sur {taille_humaine(etat['total'])} : "
+                "ces zones du disque source sont illisibles.\n\n")
+            if changee:
+                texte += ("⚠ Le début du disque source a CHANGÉ depuis : cette "
+                          "copie correspond à son ancien contenu.\n\n")
+            boite.setText(
+                texte + "Conseil : gardez cette copie et le disque d'origine.\n"
+                "Repartir de zéro EFFACE la copie actuelle ; si le disque s'est "
+                "abîmé entre-temps, la nouvelle pourrait être moins bonne.")
+            bouton_garder = boite.addButton("Garder la copie", QMessageBox.RejectRole)
+            bouton_zero = boite.addButton("Repartir de zéro", QMessageBox.DestructiveRole)
+            boite.setDefaultButton(bouton_garder)
+            boite.setEscapeButton(bouton_garder)
+            boite.exec_()
+            if boite.clickedButton() is not bouton_zero:
+                self.logg("Copie existante conservée : rien n'a été modifié.")
+                return
+        if decision in ("termine", "incomplet", "journal_orphelin"):
             erreur = supprimer_journal_clonage(journal)
             if erreur:
                 QMessageBox.critical(
@@ -7112,6 +7225,16 @@ class KClonageWindow(DialogueAvecNettoyage):
                     + "\n\nClonage annulé."
                 )
                 return
+            occupee = en_arriere_plan(destination_occupee, dst)
+            if occupee:
+                self.logg(f"Clonage refusé, destination {dst} : {occupee}.")
+                QMessageBox.critical(
+                    self, "Destination occupée",
+                    f"{dst} : {occupee}.\n\n"
+                    "L'écraser pourrait détruire des données en service.\n"
+                    "Clonage annulé, rien n'a été écrit sur ce disque."
+                )
+                return
         args = prefixe_privilege() + priorite_basse() + ["ddrescue"]
         if type_dst != "fichier":
             args.append("-f")
@@ -7156,6 +7279,8 @@ class KClonageWindow(DialogueAvecNettoyage):
             rendre_proprietaire(chemin_image, log_fn=self.logg)
         if statut == QProcess.CrashExit:
             self.logg("Clonage interrompu.")
+            if self.fermeture_en_cours and self.arret_demande:
+                return  # l'utilisateur vient de confirmer cet arrêt
             QMessageBox.warning(
                 self, "Interrompu",
                 "Le clonage a été interrompu.\n"
@@ -7164,11 +7289,24 @@ class KClonageWindow(DialogueAvecNettoyage):
             )
             return
         if code == 0:
-            self.logg("Clonage terminé avec succès.")
-            QMessageBox.information(
-                self, "Succès",
-                "Clonage terminé avec succès.\nJournal ddrescue :\n" + journal
-            )
+            avertissement = bilan_clonage(lire_etat_journal_clonage(journal))
+            if avertissement:
+                self.logg_avertissement(
+                    "Clonage terminé, mais INCOMPLET. "
+                    + avertissement.replace("\n\n", " ").replace("\n", " "))
+                QMessageBox.warning(
+                    self, "Clonage incomplet",
+                    f'<p style="color:{COULEUR_AVERTISSEMENT_JOURNAL};"><b>'
+                    "Clonage terminé, mais incomplet</b></p>"
+                    + escape(avertissement + "\n\nJournal ddrescue :\n" + journal)
+                    .replace("\n", "<br>")
+                )
+            else:
+                self.logg("Clonage terminé avec succès.")
+                QMessageBox.information(
+                    self, "Succès",
+                    "Clonage terminé avec succès.\nJournal ddrescue :\n" + journal
+                )
             if (self.chk_empreinte.isChecked()
                     and self.MODES[self.combo_mode.currentText()][1] == "fichier"
                     and self.chemin_destination()):
@@ -7359,6 +7497,47 @@ class KClonageWindow(DialogueAvecNettoyage):
                 "L'empreinte SHA-256 de l'image est DIFFÉRENTE de la référence.\n\n"
                 "L'image a été corrompue ou modifiée depuis l'enregistrement.\n"
                 "Ne l'utilisez pas pour une restauration.")
+
+    def fermeture_autorisee(self):
+        """Pendant un clonage : demande confirmation, puis laisse à ddrescue
+        le même délai que le bouton « Arrêter » pour écrire son journal."""
+        if self.fermeture_en_cours:
+            return False  # déjà en train de poser la question ou d'attendre
+        if self.process is None:
+            return True
+        self.fermeture_en_cours = True
+        try:
+            if not self.arret_demande:
+                reponse = QMessageBox.question(
+                    self, "Clonage en cours",
+                    "Un clonage est en cours.\n\n"
+                    "Fermer cette fenêtre l'arrête. La progression est conservée : "
+                    "relancez le même clonage pour le reprendre.\n\n"
+                    "Arrêter le clonage et fermer ?",
+                    QMessageBox.Yes | QMessageBox.No, QMessageBox.No)
+                if reponse != QMessageBox.Yes:
+                    return False
+                self.arreter()  # sans effet si le clonage vient de se terminer
+            self.attendre_fin_ddrescue()
+        finally:
+            self.fermeture_en_cours = False
+        return True
+
+    def attendre_fin_ddrescue(self):
+        """Attend la fin de ddrescue sans figer la fenêtre. forcer_arret()
+        agit au bout du délai ; la marge évite d'attendre sans fin un
+        processus que KareDiag n'aurait pas le droit d'arrêter."""
+        processus = self.process
+        if processus is None or processus.state() == QProcess.NotRunning:
+            return
+        boucle = QEventLoop()
+        processus.finished.connect(boucle.quit)
+        garde = QTimer()
+        garde.setSingleShot(True)
+        garde.timeout.connect(boucle.quit)
+        garde.start(DELAI_ARRET_DDRESCUE_MS + 5000)
+        boucle.exec_()
+        garde.stop()
 
     def nettoyer_a_la_fermeture(self):
         if self.process is not None:

@@ -1,6 +1,6 @@
 # 🩺 KareDiag
 
-**KareDiag V-8.8.10** — Logiciel de maintenance, de diagnostic et de sauvetage de disques pour Linux, en un seul fichier Python (`karediag.py`), interface 100 % française à thème sombre.
+**KareDiag V-8.8.11** — Logiciel de maintenance, de diagnostic et de sauvetage de disques pour Linux, en un seul fichier Python (`karediag.py`), interface 100 % française à thème sombre.
 
 *Conception : oliveval17-max avec Mistral Vibe Code et Claude (Anthropic) — optimisé pour Debian et dérivés 🇫🇷*
 
@@ -26,13 +26,14 @@ KareDiag s'adresse au **grand public amateur** : quelqu'un qui veut tenter de r�
 
 **Ce qu'il faut savoir avant de s'en servir.**
 - Il peut **détruire des données** (clonage, formatage, suppression de partitions). Il refuse d'agir sur le disque du système et sur la clé Live, demande des confirmations claires et prévient si un clonage repris n'a plus la même source ; mais **essayez-le d'abord sur un disque sans importance**.
+- Un clonage peut se terminer **incomplet** si des zones de la source sont illisibles : KareDiag l'annonce en orange, avec la quantité perdue. Gardez alors le disque d'origine.
 - Il s'exécute avec les **droits administrateur** (fenêtre de mot de passe standard de Linux, `pkexec`).
 - Il est fourni **sans aucune garantie**, comme le prévoit la licence GPL.
 - Les tests destructifs en réel ont été faits sur des disques **SATA/USB** ; les **NVMe / M.2** n'ont pas encore été testés en écriture (c'est prévu).
 - Un disque monté via un adaptateur USB n'expose pas toujours son état SMART : la lecture peut alors être « inconnue ».
 
 **Limites techniques connues.**
-- Tout le code est dans **un seul fichier** (~9 300 lignes). Son découpage en modules est prévu.
+- Tout le code est dans **un seul fichier** (~9 900 lignes). Son découpage en modules est prévu.
 - Pendant une opération à ne pas interrompre (formatage, suppression de partitions, lecture SMART…), la fenêtre reste affichée mais **ignore volontairement les clics et la fermeture**.
 - Le formatage n'affiche pas de pourcentage : sa durée n'est pas prévisible.
 - L'interface utilise **PyQt5**. Un passage à PyQt6 est envisagé à long terme.
@@ -93,7 +94,7 @@ Construisez puis installez le paquet (voir [deb/README.md](deb/README.md)) :
 
 ```bash
 ./deb/construire_deb.sh
-sudo apt install ./karediag_8.8.10_all.deb
+sudo apt install ./karediag_8.8.11_all.deb
 ```
 
 Le paquet installe tout au niveau système (`/usr/bin/karediag`, icône et lanceur partagés).
@@ -166,6 +167,8 @@ Rechargez KareDiag : la Zone 15 remonte températures, ventilateurs et tensions.
 
 **« Unknown USB bridge » ou SMART illisible sur un disque USB.** Certains adaptateurs récents (ex. Realtek RTL9201) sont inconnus de smartctl. KareDiag cherche alors lui-même le bon mode d'accès ; si aucun ne convient, il le dit clairement au lieu d'annoncer un test qui n'a pas démarré.
 
+**« Clonage terminé, mais incomplet » : que faire ?** ddrescue a copié tout ce qu'il a pu, mais des zones de la source sont illisibles ; le message donne la quantité perdue. La copie reste utile : travaillez dessus (Zones 3 et 17) et **gardez le disque d'origine**, un laboratoire pourra peut-être lire le reste.
+
 **Mon clonage est très lent (environ 40 Mo/s).** C'est le plafond d'une liaison USB 2 : un seul port ou câble USB 2 suffit à ralentir toute la copie. KareDiag le signale avant de lancer le clonage. Passez les deux disques en USB 3 (port **et** câble).
 
 **Je ne retrouve pas mon disque de destination.** En Zones 3 et 17, « Choisir le disque... » affiche les disques utilisables avec leur modèle, leur numéro de série et la place libre ; le disque à sauver n'est jamais proposé. En cas de doute, « Je ne reconnais pas mon disque » le retrouve en vous le faisant débrancher puis rebrancher. Au formatage (Zone 7), donnez un nom facile à reconnaître à chaque disque.
@@ -180,7 +183,7 @@ Rechargez KareDiag : la Zone 15 remonte températures, ventilateurs et tensions.
 
 ## 🛠️ Développement
 
-- **Un seul fichier** : `karediag.py` (~9 300 lignes, PyQt5, aucune dépendance Python externe).
+- **Un seul fichier** : `karediag.py` (~9 900 lignes, PyQt5, aucune dépendance Python externe).
 - Chaque zone est une classe `QDialog` dédiée (`KRcupWindow`, `KClonageWindow`, `KCapteursWindow`, …) ouverte depuis la fenêtre principale.
 - L'**icône et le drapeau sont dessinés en pur code** (QPainter, aucun fichier binaire embarqué) ; l'icône reproduit fidèlement le SVG de conception (écran sombre, « K » cyan, pastille verte).
 - Les privilèges : élévation unique au lancement (`elever_application` via pkexec) ou authentification à la demande (Zone 1) ; en mode élevé, l'installation du lanceur vise l'utilisateur d'origine (`PKEXEC_UID`).
@@ -193,7 +196,10 @@ Rechargez KareDiag : la Zone 15 remonte températures, ventilateurs et tensions.
 - [ ] **Tests destructifs en réel sur disques NVMe / M.2** (protocole : [TESTS_MANUELS.md](TESTS_MANUELS.md), section E) — à faire
 - [x] Rapport SMART en clair : verdict honnête, lexique, copie pour une IA (8.8.10)
 - [x] Opérations longues (formatage, suppression de partitions, SMART, audit, sauvetage) en **arrière-plan**, en priorité basse pour que le PC reste utilisable
-- [ ] **8.9 — Découpage** de `karediag.py` en modules **et rangement de l'interface** (voir ci-dessous), testés ensemble
+- [x] **8.8.11** — Clonage incomplet signalé, disque membre d'un btrfs multi-disques protégé, noms de disques avec espaces ou accents, fermeture pendant un clonage ; tests de l'interface en CI et avant chaque publication (détails : [REVUES_ET_DECISIONS.md](REVUES_ET_DECISIONS.md))
+- [ ] **8.9 — Découpage** de `karediag.py` en modules **seul**, à comportement identique, en commençant par les fonctions de sécurité
+- [ ] **Version suivante — Rangement de l'interface** en trois onglets (voir ci-dessous)
+- [ ] Plus tard : attestation GitHub des paquets, avertissement au formatage ext4 en session root directe
 - [ ] Passage à **PyQt6** — maintenance à long terme
 - [ ] Montage **en lecture seule d'une image disque** (explorer/extraire une image .img sans re-cloner) — en suspens
 
@@ -210,7 +216,7 @@ KareDiag fait déjà beaucoup, surtout pour un débutant. Depuis la 8.8.10, **on
 
 Exemple : l'aperçu des fichiers récupérés par PhotoRec a été écarté (le but est de sauver, pas de trier).
 
-### Rangement prévu de l'interface (8.9)
+### Rangement prévu de l'interface (après la 8.9)
 
 On ne supprime rien : on range. Au démarrage, le débutant voit **6 étapes dans l'ordre** au lieu de 18 zones. Trois onglets :
 
@@ -230,4 +236,4 @@ KareDiag est un logiciel libre distribué sous licence **GNU GPL v3 ou ultérieu
 
 ## ✒️ Crédits
 
-KareDiag — **oliveval17-max avec Mistral Vibe Code et Claude (Anthropic)** : KareDiag V-8.8.10 optimisé pour Debian et dérivés 🇫🇷
+KareDiag — **oliveval17-max avec Mistral Vibe Code et Claude (Anthropic)** : KareDiag V-8.8.11 optimisé pour Debian et dérivés 🇫🇷

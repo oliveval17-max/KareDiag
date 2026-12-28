@@ -344,3 +344,31 @@ formaté apparaît avec `blkid` en `TYPE="exfat"` et `LABEL="Photos_iPho"`
 (en FAT32, il serait refusé). Si possible, branchez-le ensuite sur un
 iPhone (app Fichiers), un Windows ou un Mac : il doit être lu sans rien faire.
 Si `mkfs.exfat` manque, KareDiag doit proposer `sudo apt install exfatprogs`.
+
+## H. Version 8.8.11
+
+### H1. Clonage incomplet (Zone 4)
+Seulement si vous avez un disque **avec des secteurs illisibles** : clonez-le
+vers une image ou un disque de test. **Attendu** : « Clonage terminé, mais
+incomplet » en orange, la quantité perdue, et le conseil de garder l'original.
+Avec un disque sain : « Clonage terminé avec succès », comme avant.
+Relancez ensuite le même clonage incomplet. **Attendu** : « Clonage déjà
+terminé, mais incomplet » ; « Garder la copie » ne modifie rien.
+
+### H2. Fermeture pendant un clonage (Zone 4)
+1. Lancez un clonage vers un disque **USB lent**, puis fermez la fenêtre par la
+   croix. **Attendu** : une question ; « Non » laisse le clonage continuer.
+2. Recommencez avec la touche Échap, puis « Oui ». **Attendu** : la fenêtre
+   reste ouverte le temps d'écrire le journal (jusqu'à 60 s), puis se ferme.
+3. Relancez le même clonage. **Attendu** : « Reprendre » repart au bon endroit.
+
+### H3. Noms de disques avec espace et accent (Zones 3 et 17)
+Formatez une clé de test en la nommant « Mes données » **depuis un autre outil**
+(GParted, Windows). **Attendu** : en Zone 17, montage en lecture seule et
+recherche normaux ; comme destination non montée en Zones 3 et 17, elle
+s'ouvre sans « Erreur inattendue ».
+
+### H4. Disque d'un volume réparti (Zone 4, facultatif)
+Déjà vérifié automatiquement avec un btrfs RAID1. Si vous avez un disque de
+test membre d'un **RAID, LVM ou ZFS en service**, choisissez-le comme
+destination. **Attendu** : « Destination occupée », rien n'est écrit.
