@@ -13,6 +13,79 @@ Base examinée : v8.8.10, commit `5058a19`. Ouvert le 27/12/2026.
 
 Niveaux de preuve : **reproduit** (constaté en exécutant), **lu** (déduit du code), **supposé** (à vérifier).
 
+## Où en est-on ? (point du 28/12/2026)
+
+**En pause : on attend les essais d'Olivier sur vrais disques.** Aucun code nouveau d'ici là, sauf correction d'un bug trouvé pendant ces essais.
+
+| Branche | Contenu | État |
+|---|---|---|
+| `etape-8.8.11` | Corrections B1 à B4, CI C1 à C4 | [Pull request n° 44](https://github.com/oliveval17-max/KareDiag/pull/44) ouverte, CI verte, **non fusionnée**. C'est la branche à essayer. |
+| `etape-8.9` | Découpage en modules, étapes 1 et 2 sur 4 | Poussée, sans pull request : la CI de GitHub n'y a donc pas tourné. Affiche encore « 8.8.11 ». |
+
+### Pour reprendre, dans l'ordre
+1. Essais de `TESTS_MANUELS.md`, **section H**, avec `etape-8.8.11`. Noter les résultats dans le tableau ci-dessous.
+2. En cas de bug : le corriger dans `etape-8.8.11`, puis fusionner cette branche dans `etape-8.9`. Les fonctions ayant changé de fichier, vérifier que la correction arrive bien dans `kdiag/`.
+3. Si tout va bien : fusionner la pull request n° 44, puis publier avec le tag `v8.8.11`. Ce sera le premier essai réel de `release.yml` avec les tests avant publication (C4).
+4. Découpage, **étape 3** : les fenêtres, une zone à la fois.
+5. Découpage, **étape 4** : finitions du paquet et de la documentation, numéro de version 8.9, essais sur vrais disques, publication.
+6. Ensuite seulement, les trois onglets (D3), puis D5.
+
+### Résultats des essais sur vrais disques
+
+| Essai | Quoi | Résultat |
+|---|---|---|
+| H1 | Clonage incomplet signalé (disque avec secteurs illisibles) | à faire, si un tel disque est disponible |
+| H2 | Fermeture pendant un clonage vers un disque USB lent, puis reprise | **à faire en priorité** |
+| H3 | Clé nommée « Mes données », Zones 3 et 17 | à faire |
+| H4 | Disque membre d'un RAID, LVM ou ZFS | facultatif |
+
+## Travail du 28/12/2026
+
+### Version 8.8.11 (branche `etape-8.8.11`)
+- **B1** : `bilan_clonage` lit le journal ddrescue en fin de clonage. Relancer un clonage déjà allé au bout mais incomplet propose « Garder la copie » (par défaut) ou « Repartir de zéro », au lieu de « Reprendre ».
+- **B2** : `destination_occupee` ouvre la destination avec `O_EXCL` juste avant l'écriture ; refus si le noyau la dit occupée, ou si la vérification est impossible.
+- **B3** : `decoder_lsblk`, décodage unique en octets puis UTF-8.
+- **B4** : `fermeture_autorisee` demande confirmation ; `attendre_fin_ddrescue` laisse 60 s.
+- **CI** : tests de l'interface et tests root ajoutés ; `release.yml` appelle `ci.yml`.
+
+### Découpage 8.9 (branche `etape-8.9`)
+- **Étape 1** : fonctions de sécurité dans `kdiag/securite.py`.
+- **Étape 2** : tout le reste du code sans fenêtre, en quatre lots (`commun`, `utilisateur` ; `disques`, `formatage`, `clonage` ; `smart`, `capteurs`, `audit` ; `destinations`, `sauvetage`). `karediag.py` passe d'environ 10 000 à 6 900 lignes.
+- **Accepté par Olivier** : `karediag.py` ne fonctionne plus seul, le dossier `kdiag` doit rester à côté de lui. S'il manque, un message l'explique (visible dans un terminal seulement).
+- En root, Python n'écrit pas de `__pycache__`, pour ne pas laisser de fichiers appartenant à root chez l'utilisateur.
+
+### Vérifications faites (environnement de test, sans vrai disque)
+
+| Vérification | 8.8.11 | 8.9 |
+|---|---|---|
+| Tests hors interface, en root | 149 réussis, aucun sauté | 151 réussis, aucun sauté |
+| Tests de l'interface | 58 réussis | 58 réussis |
+| ruff | sans erreur | sans erreur |
+| CI sur GitHub | verte | pas lancée |
+| Vrai ddrescue sur disques virtuels : clonage normal identique à la source | oui | oui |
+| Btrfs RAID1 monté : clonage refusé, `scrub` sans erreur | oui | oui |
+| Paquet `.deb` | construit | construit, KareDiag démarre à partir de son contenu |
+| Fenêtres ouvertes et fermées sans erreur | non mesuré | 13 ; les 4 qui exigent un disque ou un rapport n'étaient pas dans cet essai |
+| Les 234 définitions identiques à celles de la 8.8.11 | sans objet | oui |
+
+Les nouveaux tests de B1 et B4 échouent bien avec l'ancien code.
+
+**Non vérifié :** RAID, LVM et ZFS (B2), vrais disques, publication d'une release avec les nouveaux tests.
+
+### Refaire les vérifications
+```bash
+sudo apt install python3-pyqt5 gddrescue btrfs-progs
+python3 tests/test_avec_gui.py          # interface, sans écran
+sudo python3 tests/test_sans_gui.py     # en root : aucun test ne doit être sauté
+python3 tests/comparer_decoupage.py     # branche etape-8.9 seulement
+```
+
+### À savoir pour l'étape 3
+- Dans `test_avec_gui.py` (8.9), utiliser `simuler("nom", ...)` et non `mock.patch.object(kd, ...)` : la fonction est remplacée dans tous les modules. Sinon, un module pourrait appeler la vraie, y compris une fonction destructrice.
+- `elever_application` relance le fichier où elle se trouve (`__file__`) et le paquet lit `VERSION_APPLICATION` dans `karediag.py` : les deux doivent y rester.
+- Un module de `kdiag` ne doit jamais importer `karediag.py`, et chaque nom n'est défini qu'une fois (un test le vérifie).
+- `test_modules_sans_interface` interdit PyQt5 dans `kdiag` : il faudra l'adapter, ou ranger les fenêtres dans un autre dossier.
+
 ## Décisions validées
 
 | N° | Décision |
