@@ -4,6 +4,7 @@ on:
   push:
     branches: [main]
   pull_request:
+  workflow_call:  # release.yml lance ces mêmes tests avant de publier
 
 jobs:
   tests:
@@ -27,3 +28,26 @@ jobs:
       - name: Tests hors interface (fonctions pures)
         run: |
           python3 tests/test_sans_gui.py
+
+      # À partir d'ici : /usr/bin/python3, le Python d'Ubuntu. Le PyQt5
+      # installé par apt est invisible de celui de setup-python.
+      - name: Outils du système (PyQt5, ddrescue, btrfs)
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y python3-pyqt5 gddrescue btrfs-progs
+
+      - name: Tests de l'interface (sans écran)
+        env:
+          QT_QPA_PLATFORM: offscreen
+        run: |
+          /usr/bin/python3 tests/test_avec_gui.py
+
+      - name: Tests exigeant root (aucun ne doit être sauté)
+        shell: bash
+        run: |
+          set -o pipefail
+          sudo /usr/bin/python3 tests/test_sans_gui.py 2>&1 | tee tests_root.log
+          if grep -q "skipped" tests_root.log; then
+              echo "ERREUR : des tests ont été sautés en root" >&2
+              exit 1
+          fi

@@ -279,7 +279,8 @@ class TestProtectionDisques(unittest.TestCase):
     def setUpClass(cls):
         cls.kd = EnvironnementKareDiag()
         for nom in ("POINTS_MONTAGE_PROTEGES", "PREFIXES_MONTAGE_LIVE",
-                    "liste_points_montage", "points_montage_proteges"):
+                    "decoder_lsblk", "liste_points_montage",
+                    "points_montage_proteges"):
             cls.kd.charger(nom)
         cls.f = staticmethod(cls.kd.env["points_montage_proteges"])
 
@@ -827,6 +828,7 @@ class TestJournalDdrescue(unittest.TestCase):
                     "en_tant_qu_utilisateur_original",
                     "rendre_dossier_historique_a_utilisateur",
                     "cle_clonage", "analyser_journal_ddrescue",
+                    "taille_humaine", "bilan_clonage",
                     "decision_reprise", "identite_source_clonage",
                     "preparer_journal_clonage", "lire_etat_journal_clonage",
                     "supprimer_journal_clonage", "identite_depuis_lsblk",
@@ -844,6 +846,21 @@ class TestJournalDdrescue(unittest.TestCase):
 
     def tearDown(self):
         subprocess.run(["rm", "-rf", self.d], check=True)
+
+    def test_bilan_clonage(self):
+        analyser = self.kd.env["analyser_journal_ddrescue"]
+        f = self.kd.env["bilan_clonage"]
+        entete = "0x0 + 1\n"
+        self.assertIsNone(f(analyser(entete + "0x0 0x800000 +\n")))
+        avis = f(analyser(entete + "0x0 0x700000 +\n0x700000 0x100000 -\n"))
+        self.assertIn("1.0 Mo", avis)
+        self.assertIn("87.50 %", avis)
+        self.assertIn("Gardez le disque d'origine", avis)
+        # Un seul secteur perdu sur 1 To : jamais « 100 % ».
+        avis = f({"recupere": 10**12 - 512, "total": 10**12})
+        self.assertIn("512 o", avis)
+        self.assertIn("99.99 %", avis)
+        self.assertIn("ne peut pas", f(None))  # journal illisible
 
     def test_analyse_du_journal(self):
         etat = self.kd.env["analyser_journal_ddrescue"](JOURNAL_EXEMPLE)
@@ -1447,7 +1464,7 @@ class TestDemontageMontagesMultiples(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.kd = EnvironnementKareDiag()
-        for nom in ("liste_points_montage", "prefixe_privilege",
+        for nom in ("decoder_lsblk", "liste_points_montage", "prefixe_privilege",
                     "points_montage_partition", "MAX_DEMONTAGES_PAR_PARTITION",
                     "demonter_chemin", "demonter_destination"):
             cls.kd.charger(nom)
@@ -1625,6 +1642,91 @@ class TestAuditPartitionsLive(unittest.TestCase):
         sortie = ("Filesystem Type 1024-blocks Used Available Capacity Mounted on\n"
                   "/dev/sdc1 ext4 1000 100 900 10% /media/Ma cle\n")
         self.assertEqual(self.f(sortie)[0]["mountpoint"], "/media/Ma cle")
+
+
+class TestNomsDeDisques(unittest.TestCase):
+    """Noms de disques avec espaces et accents, au format réel de lsblk."""
+
+    CAS = (("/media/x/MON\\x20DISQUE", "/media/x/MON DISQUE"),
+           ("/media/x/Donn\\xc3\\xa9es", "/media/x/Données"),
+           ("/media/x/Mes\\x20donn\\xc3\\xa9es", "/media/x/Mes données"),
+           ("/media/x/Données", "/media/x/Données"),
+           ("/media/x/a\\x5cx20b", "/media/x/a\\x20b"))  # vraie barre oblique
+
+    @classmethod
+    def setUpClass(cls):
+        cls.kd = EnvironnementKareDiag()
+        for nom in ("decoder_lsblk", "liste_points_montage", "point_montage_de"):
+            cls.kd.charger(nom)
+
+    def test_decodage_partage(self):
+        for brut, attendu in self.CAS:
+            faux = type("S", (), {"run": staticmethod(
+                lambda *a, _s=brut, **k: subprocess.CompletedProcess(a, 0, "\n[SWAP]\n" + _s + "\n", ""))})
+            self.assertEqual(self.kd.env["liste_points_montage"](brut), [attendu])
+            self.kd.env["subprocess"] = faux
+            try:
+                self.assertEqual(self.kd.env["point_montage_de"]("/dev/sdz1"), attendu)
+            finally:
+                self.kd.env["subprocess"] = subprocess
+
+
+@unittest.skipUnless(os.geteuid() == 0, "nécessite d'être root (périphériques loop)")
+class TestDestinationOccupee(unittest.TestCase):
+    """Vrais périphériques loop : le noyau doit dire si un disque sert."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.kd = EnvironnementKareDiag()
+        for nom in ("est_root", "prefixe_privilege", "SCRIPT_DESTINATION_LIBRE",
+                    "destination_occupee", "decoder_lsblk",
+                    "liste_points_montage", "point_montage_de"):
+            cls.kd.charger(nom)
+        cls.f = staticmethod(cls.kd.env["destination_occupee"])
+
+    def setUp(self):
+        self.d = tempfile.mkdtemp()
+        self.addCleanup(subprocess.run, ["rm", "-rf", "--one-file-system", self.d])
+        self.boucles = []
+        for i in range(2):
+            image = os.path.join(self.d, f"{i}.img")
+            with open(image, "wb") as h:
+                h.truncate(300 * 1024 * 1024)
+            r = subprocess.run(["losetup", "-f", "--show", image],
+                               capture_output=True, text=True)
+            if r.returncode != 0:
+                self.skipTest("périphériques loop indisponibles : " + r.stderr.strip())
+            self.boucles.append(r.stdout.strip())
+            self.addCleanup(subprocess.run, ["losetup", "-d", r.stdout.strip()])
+
+    def monter(self, dev, nom):
+        point = os.path.join(self.d, nom)
+        os.mkdir(point)
+        r = subprocess.run(["mount", dev, point], capture_output=True, text=True)
+        if r.returncode != 0:
+            self.skipTest("montage impossible ici : " + r.stderr.strip())
+        self.addCleanup(subprocess.run, ["umount", point], capture_output=True)
+        return point
+
+    def test_btrfs_sur_deux_disques(self):
+        if subprocess.run(["which", "mkfs.btrfs"], capture_output=True).returncode:
+            self.skipTest("mkfs.btrfs absent")
+        subprocess.run(["mkfs.btrfs", "-q", "-f", "-d", "raid1", "-m", "raid1"]
+                       + self.boucles, check=True, capture_output=True)
+        self.assertEqual([self.f(b) for b in self.boucles], [None, None])
+        point = self.monter(self.boucles[0], "raid")
+        for boucle in self.boucles:  # y compris le disque que lsblk dit libre
+            self.assertIn("encore utilisé", self.f(boucle) or "", boucle)
+        subprocess.run(["umount", point], check=True)
+        self.assertEqual([self.f(b) for b in self.boucles], [None, None])
+
+    def test_nom_avec_espace_et_accent_reellement_monte(self):
+        subprocess.run(["mkfs.ext4", "-F", "-q", self.boucles[0]], check=True)
+        point = self.monter(self.boucles[0], "Mes données")
+        self.assertEqual(self.kd.env["point_montage_de"](self.boucles[0]), point)
+
+    def test_verification_impossible_est_un_refus(self):
+        self.assertIn("vérification impossible", self.f("/dev/kd-inexistant"))
 
 
 if __name__ == "__main__":

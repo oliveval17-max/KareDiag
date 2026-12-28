@@ -1,7 +1,15 @@
 # KareDiag : revues de code et décisions
 
 Base examinée : v8.8.10, commit `5058a19`. Ouvert le 27/12/2026.
-**État : aucune correction codée.** Deux autres revues sont attendues avant de commencer.
+**État au 28/12/2026 : B1 à B4 et C1 à C4 codés pour la 8.8.11, avec leurs tests.** Restent la 8.9 (D2), les onglets (D3) et D5.
+
+| Point | Résultat |
+|---|---|
+| B1 | Corrigé. Vérifié avec ddrescue 1.27 et un journal contenant 1 Mo marqué illisible. Un journal illisible n'est plus un succès non plus. |
+| B2 | Corrigé. Vérifié sur un btrfs RAID1 monté (loop) : refus, et aucune erreur au `scrub`. RAID, LVM et ZFS **non testés** (indisponibles dans l'environnement de test). |
+| B3 | Corrigé, vérifié sur un vrai montage « Mes données ». Troisième lecture brute de `lsblk` corrigée en Zone 5 (`KOutilsDisquesWindow.point_montage`). |
+| B4 | Reproduit puis corrigé : un outil mettant 3,5 s à écrire son journal était tué par l'ancien délai de 3 s. |
+| C1 à C4 | Codés. `release.yml` appelle `ci.yml` avant de publier. |
 
 Niveaux de preuve : **reproduit** (constaté en exécutant), **lu** (déduit du code), **supposé** (à vérifier).
 
@@ -11,7 +19,7 @@ Niveaux de preuve : **reproduit** (constaté en exécutant), **lu** (déduit du 
 |---|---|
 | D1 | La 8.8.11 regroupe les corrections B1 à B4 (avec leurs tests) et la CI (C1 à C4). |
 | D2 | La 8.9 contient le découpage en modules **seul**, à comportement identique, en commençant par les fonctions de sécurité. |
-| D3 | Les trois onglets passent dans la version suivante. La feuille de route du README, qui prévoit les deux ensemble en 8.9, sera à corriger. |
+| D3 | Les trois onglets passent dans la version suivante. Feuille de route du README corrigée. |
 | D4 | Clonage incomplet : avertissement **orange**, quantité perdue, conseil de garder l'original. |
 | D5 | Plus tard : attestation GitHub des paquets (plutôt que minisign) et avertissement au formatage ext4 en session root directe. |
 
@@ -38,7 +46,7 @@ Niveaux de preuve : **reproduit** (constaté en exécutant), **lu** (déduit du 
 - **Test :** espace, accent, et les deux ensemble.
 
 ### B4. Fermeture de la fenêtre pendant un clonage
-- **Preuve : lu**, non reproduit. « Arrêter » laisse 60 s à ddrescue ; la fermeture 3 s avant arrêt forcé. Risque : perte d'une partie de la progression.
+- **Preuve : lu**, puis reproduit le 28/12. « Arrêter » laisse 60 s à ddrescue ; la fermeture 3 s avant arrêt forcé. Risque : perte d'une partie de la progression.
 - **Où :** `nettoyer_a_la_fermeture` de `KClonageWindow`, `arreter_outil_fermeture`.
 - **Solution :** demander confirmation, puis laisser le même délai de 60 s.
 

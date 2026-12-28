@@ -3,7 +3,7 @@
 
 Un « battement » de 20 ms tourne dans le fil de l'interface : le plus long
 silence mesuré est la durée pendant laquelle la fenêtre était figée.
-À lancer à la main : python3 tests/test_avec_gui.py
+Lancés par la CI ; à la main : python3 tests/test_avec_gui.py
 """
 
 import json
@@ -24,8 +24,8 @@ try:
     from PyQt5.QtWidgets import (QApplication, QDialog, QInputDialog, QMessageBox,
                                  QPushButton, QWidget)
 except ImportError:
-    print("PyQt5 absent : tests d'interface ignorés.")
-    sys.exit(0)
+    # Une erreur, pas un succès : sinon la CI serait verte sans rien tester.
+    sys.exit(f"PyQt5 absent de {sys.executable} : AUCUN test d'interface exécuté.")
 
 import karediag as kd  # noqa: E402
 
@@ -1234,6 +1234,118 @@ class TestZones(unittest.TestCase):
             self.assertTrue(nouveau.waitForFinished(2000))
             f.process = None
             f.close()
+
+
+class TestClonage(unittest.TestCase):
+    """Zone 4 : fin de clonage, fermeture de la fenêtre, destination occupée."""
+
+    def setUp(self):
+        dossier = tempfile.TemporaryDirectory()
+        self.addCleanup(dossier.cleanup)
+        self.d = dossier.name
+        self.journal = os.path.join(self.d, "j.log")
+        self.f = kd.KClonageWindow()
+        self.f.chk_empreinte.setChecked(False)
+        self.addCleanup(self.f.deleteLater)
+
+    def terminer(self, contenu):
+        with open(self.journal, "w") as h:
+            h.write(contenu)
+        with mock.patch.object(QMessageBox, "information") as info, \
+                mock.patch.object(QMessageBox, "warning") as alerte:
+            self.f.clonage_termine(0, QProcess.NormalExit, self.journal)
+        return info, alerte
+
+    def test_clonage_complet(self):
+        info, alerte = self.terminer("0x0 + 1\n0x0 0x800000 +\n")
+        self.assertEqual((info.call_count, alerte.call_count), (1, 0))
+
+    def test_clonage_incomplet_malgre_le_code_0(self):
+        info, alerte = self.terminer(
+            "0x0 + 1\n0x0 0x700000 +\n0x700000 0x100000 -\n")
+        self.assertEqual((info.call_count, alerte.call_count), (0, 1))
+        self.assertIn("1.0 Mo", alerte.call_args[0][2])
+        self.assertIn("Gardez le disque", self.f.log_text.toPlainText())
+        self.assertNotIn("succès", self.f.log_text.toPlainText())
+
+    def lancer_faux_ddrescue(self, delai_arret):
+        """Un outil qui met du temps à écrire son journal, comme ddrescue."""
+        fini = os.path.join(self.d, "journal_ecrit")
+        script = (f"trap 'sleep {delai_arret}; touch {fini}; trap - TERM; kill -TERM $$' TERM; "
+                  "echo pret; while :; do sleep 0.05; done")
+        self.f.process = QProcess(self.f)
+        self.f.process.finished.connect(
+            lambda code, statut: self.f.clonage_termine(code, statut, self.journal))
+        self.f.process.start("bash", ["-c", script])
+        self.assertTrue(self.f.process.waitForReadyRead(5000))
+        return fini
+
+    def test_fermeture_refusee_laisse_le_clonage(self):
+        self.lancer_faux_ddrescue(0)
+        self.f.show()
+        with mock.patch.object(QMessageBox, "question", return_value=QMessageBox.No) as q:
+            self.assertFalse(self.f.close())  # croix
+            self.f.reject()                   # Échap
+        self.assertEqual(q.call_count, 2)
+        self.assertTrue(self.f.isVisible())
+        self.assertEqual(self.f.process.state(), QProcess.Running)
+        with mock.patch.object(QMessageBox, "question", return_value=QMessageBox.Yes):
+            self.assertTrue(self.f.close())
+
+    def test_fermeture_attend_l_ecriture_du_journal(self):
+        """3,5 s d'écriture : l'ancien délai de 3 s la coupait."""
+        fini = self.lancer_faux_ddrescue(3.5)
+        self.f.show()
+        encore_la = []
+
+        def echap_pendant_l_attente():
+            self.f.reject()
+            encore_la.append(self.f.isVisible())
+
+        QTimer.singleShot(500, echap_pendant_l_attente)
+        with mock.patch.object(QMessageBox, "question", return_value=QMessageBox.Yes) as q, \
+                mock.patch.object(QMessageBox, "warning") as alerte, Battement() as b:
+            self.assertTrue(self.f.close())
+        self.assertTrue(os.path.exists(fini))
+        self.assertEqual(encore_la, [True])
+        self.assertEqual((q.call_count, alerte.call_count), (1, 0))
+        self.assertLess(b.silence, GEL_MAX)
+        self.assertIsNone(self.f.process)
+        self.assertFalse(self.f.isVisible())
+
+    def test_fermeture_forcee_si_l_outil_ne_repond_pas(self):
+        self.lancer_faux_ddrescue(30)
+        with mock.patch.object(QMessageBox, "question", return_value=QMessageBox.Yes), \
+                mock.patch.object(kd, "DELAI_ARRET_DDRESCUE_MS", 300):
+            self.assertTrue(self.f.close())
+        self.assertIsNone(self.f.process)
+
+    def test_destination_occupee_rien_n_est_ecrit(self):
+        source = os.path.join(self.d, "s.img")
+        with open(source, "wb") as h:
+            h.truncate(1024 * 1024)
+        self.f.combo_mode.setCurrentText("Image (.img) → Disque / Partition")
+        self.f.txt_image_src.setText(source)
+        self.f.combo_dest.clear()
+        self.f.combo_dest.addItem("factice", "/dev/kd-factice")
+        bloc = {"nom": "/dev/kd-factice", "taille": 2 * 1024 * 1024,
+                "type": "disk", "affichage": "factice"}
+        for raison, lances in (("disque en service", 0), (None, 1)):
+            with mock.patch.object(kd, "lister_blocs", lambda: [bloc]), \
+                    mock.patch.object(kd.shutil, "which", lambda n: "/bin/" + n), \
+                    mock.patch.object(kd, "DOSSIER_CLONAGES", self.d), \
+                    mock.patch.object(kd, "rendre_dossier_historique_a_utilisateur"), \
+                    mock.patch.object(kd, "disques_du_chemin", lambda c: {c}), \
+                    mock.patch.object(kd, "device_contient_systeme", lambda c: False), \
+                    mock.patch.object(kd, "demonter_destination", lambda c, log_fn: []), \
+                    mock.patch.object(kd, "destination_occupee", lambda c, r=raison: r), \
+                    mock.patch.object(kd.QProcess, "start") as start, \
+                    mock.patch.object(QMessageBox, "question", return_value=QMessageBox.Yes), \
+                    mock.patch.object(QMessageBox, "critical") as critique:
+                self.f.lancer_clonage()
+            self.assertEqual(start.call_count, lances, critique.call_args)
+            self.assertEqual(critique.call_count, 1 - lances)
+        self.f.process = None
 
 
 if __name__ == "__main__":
