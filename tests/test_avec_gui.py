@@ -34,7 +34,7 @@ except ImportError:
 import karediag as kd  # noqa: E402
 
 import kdiag  # noqa: E402
-from kdiag import disques, securite  # noqa: E402
+from kdiag import disques, securite, smart  # noqa: E402
 
 MODULES = [kd] + [importlib.import_module("kdiag." + m.name)
                   for m in pkgutil.iter_modules(kdiag.__path__)]
@@ -295,7 +295,7 @@ class TestComprendreSmart(unittest.TestCase):
         for secret in ("92SZ1D4NS", "fc5e9d75d", "b311b0e4d5"):
             self.assertNotIn(secret, texte)
         self.assertIn("TOSHIBA HDWD110", texte)
-        self.assertTrue(texte.startswith(kd.CONSIGNE_IA))
+        self.assertTrue(texte.startswith(smart.CONSIGNE_IA))
         self.assertIn("Ne me rassure pas", texte)
 
     def test_fenetre_et_bouton(self):
